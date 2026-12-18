@@ -39,6 +39,10 @@ namespace PlayLink
 
         // 房主页
         ComboBox cmbPreset;
+        TextBox txtPresetSearch;
+        Panel searchHost;
+        readonly List<int> cmbPresetMap = new List<int>();
+        bool presetFilterBusy;
         Label lblPresetTip;
         TextBox txtPorts;
         Button btnCreate, btnStop, btnCopyCode, btnDetect;
@@ -431,8 +435,14 @@ namespace PlayLink
 
         void BuildHostPage(Panel p)
         {
-            Label l1 = MkLabel("选择游戏（自动填入端口）", 9f, FontStyle.Regular, CMuted);
-            l1.Location = new Point(20, 10);
+            Label l1 = MkLabel("搜索游戏", 9f, FontStyle.Regular, CMuted);
+            l1.Location = new Point(20, 12);
+            txtPresetSearch = new TextBox();
+            txtPresetSearch.Location = new Point(86, 8); txtPresetSearch.Size = new Size(180, 23);
+            txtPresetSearch.ForeColor = CText; txtPresetSearch.BackColor = CPanel2;
+            txtPresetSearch.Font = new Font("Microsoft YaHei UI", 9f);
+            searchHost = WrapInput(txtPresetSearch, CPanel2, CLine, 8, 3, 6, 3, true, 8);
+            txtPresetSearch.TextChanged += delegate { ApplyPresetFilter(null); };
             cmbPreset = new DarkCombo();
             cmbPreset.DropDownStyle = ComboBoxStyle.DropDownList;
             cmbPreset.Location = new Point(20, 32); cmbPreset.Size = new Size(246, 30); cmbPreset.DropDownWidth = 460;
@@ -451,7 +461,11 @@ namespace PlayLink
                 TextRenderer.DrawText(e.Graphics, cmbPreset.Items[e.Index].ToString(), cmbPreset.Font, tr, fg,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
             };
-            foreach (Preset ps in Presets.All) cmbPreset.Items.Add(ps.Name);
+            foreach (Preset ps in Presets.All)
+            {
+                cmbPresetMap.Add(cmbPreset.Items.Count);
+                cmbPreset.Items.Add(PresetAliases.DisplayName(ps.Name));
+            }
             int initSel = 1; // 默认 Minecraft Java
             string lastPreset = Settings.LastPreset;
             if (!string.IsNullOrEmpty(lastPreset))
@@ -602,7 +616,7 @@ namespace PlayLink
             txtHostLog.Location = new Point(20, 422); txtHostLog.Size = new Size(860, 120);
             hostLog = WrapInput(txtHostLog, CLogBg, Color.FromArgb(30, 44, 70), 10, 7, 4, 7, false, 10);
 
-            p.Controls.Add(l1); p.Controls.Add(cmbPreset); p.Controls.Add(btnDetect); p.Controls.Add(l2); p.Controls.Add(hostPorts); p.Controls.Add(hint);
+            p.Controls.Add(l1); p.Controls.Add(searchHost); p.Controls.Add(cmbPreset); p.Controls.Add(btnDetect); p.Controls.Add(l2); p.Controls.Add(hostPorts); p.Controls.Add(hint);
             p.Controls.Add(lblPresetTip); p.Controls.Add(chkVnicHost); p.Controls.Add(chkAutoDetect); p.Controls.Add(lblDetect);
             p.Controls.Add(btnCreate); p.Controls.Add(btnStop); p.Controls.Add(card); p.Controls.Add(hostLog);
 
@@ -819,8 +833,8 @@ namespace PlayLink
                 if (manual) AppendLog(txtHostLog, "检测到运行中的游戏：" + desc + "；当前房间正在运行，停止房间后会自动应用预设「" + ps.Name + "」。");
                 return;
             }
-            if (cmbPreset.SelectedIndex != idx) cmbPreset.SelectedIndex = idx;
-            else OnPresetChanged();
+            if (SelectedPresetIndex() == idx && cmbPreset.SelectedIndex >= 0) OnPresetChanged();
+            else SelectPresetByAllIndex(idx);
             if (ps.Ports.Length > 0) txtPorts.Text = ps.Ports;
             if (chkVnicHost != null) chkVnicHost.Checked = ps.NeedVnic;
             if (chkVnicJoin != null && guest == null) chkVnicJoin.Checked = ps.NeedVnic;
@@ -858,8 +872,7 @@ namespace PlayLink
             if (host != null || hostStarting) return;
             string spec = Util.FormatPorts(ports);
             // 没有对应预设：下拉框切到「自定义」，避免沿用别的游戏的端口提示
-            if (cmbPreset != null && cmbPreset.SelectedIndex != 0) cmbPreset.SelectedIndex = 0;
-            else OnPresetChanged();
+            if (cmbPreset != null) SelectPresetByAllIndex(0);
             bool changed = txtPorts.Text.Trim() != spec;
             if (changed) txtPorts.Text = spec;
             lblDetect.Text = "● 检测到未收录的游戏/程序：" + desc + " → 已按实际监听自动填端口 " + spec + "（没有对应预设，可手动改成「自定义」）";
@@ -868,10 +881,72 @@ namespace PlayLink
                 "。若这不是游戏，请手动改回端口或取消「自动监听运行中的游戏」。");
         }
 
+        int SelectedPresetIndex()
+        {
+            if (cmbPreset == null) return -1;
+            int i = cmbPreset.SelectedIndex;
+            if (i < 0 || i >= cmbPresetMap.Count) return -1;
+            int idx = cmbPresetMap[i];
+            return (idx >= 0 && idx < Presets.All.Count) ? idx : -1;
+        }
+
+        string SelectedPresetName()
+        {
+            int idx = SelectedPresetIndex();
+            return idx >= 0 ? Presets.All[idx].Name : "";
+        }
+
+        void SelectPresetByAllIndex(int idx)
+        {
+            if (cmbPreset == null || idx < 0 || idx >= Presets.All.Count) return;
+            if (txtPresetSearch != null && txtPresetSearch.TextLength > 0)
+            {
+                presetFilterBusy = true;
+                txtPresetSearch.Text = "";
+                presetFilterBusy = false;
+                ApplyPresetFilter(Presets.All[idx].Name);
+                return;
+            }
+            int pos = cmbPresetMap.IndexOf(idx);
+            if (pos < 0) return;
+            if (cmbPreset.SelectedIndex == pos) OnPresetChanged();
+            else cmbPreset.SelectedIndex = pos;
+        }
+
+        // 按搜索框内容筛选预设（同时匹配中文名、英文名），selectName 不为空时优先选中它
+        void ApplyPresetFilter(string selectName)
+        {
+            if (presetFilterBusy || cmbPreset == null) return;
+            string cur = !string.IsNullOrEmpty(selectName) ? selectName : SelectedPresetName();
+            string q = txtPresetSearch != null ? txtPresetSearch.Text.Trim() : "";
+            cmbPreset.BeginUpdate();
+            cmbPreset.Items.Clear();
+            cmbPresetMap.Clear();
+            int sel = -1, first = -1;
+            for (int i = 0; i < Presets.All.Count; i++)
+            {
+                if (!PresetAliases.Matches(Presets.All[i].Name, q)) continue;
+                int pos = cmbPreset.Items.Count;
+                cmbPresetMap.Add(i);
+                cmbPreset.Items.Add(PresetAliases.DisplayName(Presets.All[i].Name));
+                if (first < 0) first = pos;
+                if (cur.Length > 0 && string.Equals(Presets.All[i].Name, cur, StringComparison.OrdinalIgnoreCase)) sel = pos;
+            }
+            if (sel < 0) sel = first;
+            cmbPreset.SelectedIndex = sel;
+            cmbPreset.EndUpdate();
+            OnPresetChanged();
+        }
+
         void OnPresetChanged()
         {
-            int i = cmbPreset.SelectedIndex;
-            if (i < 0 || i >= Presets.All.Count) return;
+            int i = SelectedPresetIndex();
+            if (i < 0)
+            {
+                if (lblPresetTip != null)
+                    lblPresetTip.Text = (txtPresetSearch != null && txtPresetSearch.Text.Trim().Length > 0) ? "未找到匹配的游戏，请换个关键词" : "";
+                return;
+            }
             Preset ps = Presets.All[i];
             if (ps.Ports.Length > 0) txtPorts.Text = ps.Ports;
             lblPresetTip.Text = ps.Ports.Length > 0 ? ("游戏内连接方式 → " + ps.Tip) : "请按游戏实际端口手动填写";
@@ -1032,17 +1107,13 @@ namespace PlayLink
         void RefreshPresetCombo(string selectName)
         {
             if (cmbPreset == null) return;
-            cmbPreset.BeginUpdate();
-            cmbPreset.Items.Clear();
-            int sel = 0;
-            for (int i = 0; i < Presets.All.Count; i++)
+            if (txtPresetSearch != null && txtPresetSearch.TextLength > 0)
             {
-                cmbPreset.Items.Add(Presets.All[i].Name);
-                if (!string.IsNullOrEmpty(selectName) && string.Equals(Presets.All[i].Name, selectName, StringComparison.OrdinalIgnoreCase)) sel = i;
+                presetFilterBusy = true;
+                txtPresetSearch.Text = "";
+                presetFilterBusy = false;
             }
-            if (cmbPreset.Items.Count > 0) cmbPreset.SelectedIndex = Math.Min(sel, cmbPreset.Items.Count - 1);
-            cmbPreset.EndUpdate();
-            OnPresetChanged();
+            ApplyPresetFilter(selectName);
         }
 
         void RefreshPresetTable()
@@ -1056,8 +1127,8 @@ namespace PlayLink
         // mode: 0 置顶, -1 上移, +1 下移
         void MovePreset(int mode)
         {
-            if (cmbPreset == null || cmbPreset.SelectedIndex < 1 || Presets.All.Count < 3) return;
-            int i = cmbPreset.SelectedIndex;
+            int i = SelectedPresetIndex();
+            if (cmbPreset == null || i < 1 || Presets.All.Count < 3) return;
             int j = mode == 0 ? 1 : i + mode;
             if (j < 1 || j >= Presets.All.Count) return;
             string name = Presets.All[i].Name;
@@ -1199,20 +1270,9 @@ namespace PlayLink
                         MessageBox.Show("预设更新失败：" + msg, "PlayLink", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
-                    string curName = (cmbPreset != null && cmbPreset.SelectedIndex >= 0) ? cmbPreset.SelectedItem.ToString() : "";
+                    string curName = SelectedPresetName();
                     Presets.ReloadCloud();
-                    if (cmbPreset != null)
-                    {
-                        cmbPreset.Items.Clear();
-                        int sel = 0;
-                        for (int i = 0; i < Presets.All.Count; i++)
-                        {
-                            cmbPreset.Items.Add(Presets.All[i].Name);
-                            if (Presets.All[i].Name == curName) sel = i;
-                        }
-                        cmbPreset.SelectedIndex = Math.Min(sel, Presets.All.Count - 1);
-                        OnPresetChanged();
-                    }
+                    RefreshPresetCombo(curName);
                     if (txtPresetTable != null)
                     {
                         txtPresetTable.Text = Presets.TableText().Replace("\r", "").Replace("\n", "\r\n");
@@ -1530,7 +1590,7 @@ namespace PlayLink
                         int n = Settings.ImportConfig(System.IO.File.ReadAllText(dlg.FileName, Encoding.UTF8), out err);
                         if (n <= 0) { MessageBox.Show("导入失败：" + (err ?? "未知错误"), "PlayLink", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
                         Presets.ReloadCloud();
-                        string cur = (cmbPreset != null && cmbPreset.SelectedIndex >= 0) ? cmbPreset.SelectedItem.ToString() : "";
+                        string cur = SelectedPresetName();
                         RefreshPresetCombo(cur);
                         RefreshPresetTable();
                         txtBroker.Text = BrokerDisplayText();
@@ -1733,7 +1793,7 @@ namespace PlayLink
                         AppendLog(txtHostLog, "[预设] 启动自动同步失败（使用内置/上次缓存）：" + (err ?? "网络不可用"));
                         return;
                     }
-                    string curName = (cmbPreset != null && cmbPreset.SelectedIndex >= 0) ? cmbPreset.SelectedItem.ToString() : "";
+                    string curName = SelectedPresetName();
                     Presets.ReloadCloud();
                     RefreshPresetCombo(curName);
                     RefreshPresetTable();
@@ -1969,14 +2029,14 @@ namespace PlayLink
                 }
                 try
                 {
-                    if (cmbPreset.SelectedIndex >= 0) Settings.LastPreset = cmbPreset.SelectedItem.ToString();
+                    if (!string.IsNullOrEmpty(SelectedPresetName())) Settings.LastPreset = SelectedPresetName();
                 }
                 catch { }
                 h.OnChanged += delegate { UiInvoke(RefreshHostUi); };
                 // 创建虚拟网卡需要 2~4 秒，放到后台线程做，避免界面「卡住」不动
                 hostStarting = true;
                 btnCreate.Text = "创建中…";
-                cmbPreset.Enabled = false; txtPorts.Enabled = false; chkVnicHost.Enabled = false; if (txtPassword != null) txtPassword.Enabled = false; if (txtWhitelist != null) txtWhitelist.Enabled = false;
+                cmbPreset.Enabled = false; txtPorts.Enabled = false; chkVnicHost.Enabled = false; if (txtPassword != null) txtPassword.Enabled = false; if (txtWhitelist != null) txtWhitelist.Enabled = false; if (txtPresetSearch != null) txtPresetSearch.Enabled = false;
                 AppendLog(txtHostLog, useVnic ? "正在创建房间和虚拟网卡（约 2~4 秒），请稍候…" : "正在创建房间…");
                 Thread th = new Thread(delegate ()
                 {
@@ -1996,14 +2056,14 @@ namespace PlayLink
                         {
                             try { h.Stop(); } catch { }
                             btnCreate.Enabled = true;
-                            cmbPreset.Enabled = true; txtPorts.Enabled = true; chkVnicHost.Enabled = true;
+                            cmbPreset.Enabled = true; txtPorts.Enabled = true; chkVnicHost.Enabled = true; if (txtPresetSearch != null) txtPresetSearch.Enabled = true;
                             return;
                         }
                         host = h;
                         lblCode.Text = Spaced(code);
                         btnCopyCode.Visible = true; btnCopyCode.Text = "复制房间码";
                         btnStop.Visible = true; btnCreate.Visible = false; btnCreate.Enabled = true;
-                        cmbPreset.Enabled = false; txtPorts.Enabled = false; chkVnicHost.Enabled = false; if (txtPassword != null) txtPassword.Enabled = false; if (txtWhitelist != null) txtWhitelist.Enabled = false;
+                        cmbPreset.Enabled = false; txtPorts.Enabled = false; chkVnicHost.Enabled = false; if (txtPassword != null) txtPassword.Enabled = false; if (txtWhitelist != null) txtWhitelist.Enabled = false; if (txtPresetSearch != null) txtPresetSearch.Enabled = false;
                         lastHostUp = 0; lastHostDown = 0; rateInit = false;
                         AppendLog(txtHostLog, "房间已创建：房间码 " + code + "，端口 " + Util.FormatPorts(ports));
                         if (host.VnicActive)
@@ -2028,7 +2088,7 @@ namespace PlayLink
             {
                 btnCreate.Enabled = true;
                 btnCreate.Text = "创建房间";
-                cmbPreset.Enabled = true; txtPorts.Enabled = true; chkVnicHost.Enabled = true;
+                cmbPreset.Enabled = true; txtPorts.Enabled = true; chkVnicHost.Enabled = true; if (txtPresetSearch != null) txtPresetSearch.Enabled = true;
             });
         }
 
@@ -2159,6 +2219,7 @@ namespace PlayLink
             lblCode.Text = "— — — — — —";
             if (btnCopyCode != null) btnCopyCode.Visible = false; btnStop.Visible = false; btnCreate.Visible = true;
             cmbPreset.Enabled = true; txtPorts.Enabled = true;
+            if (txtPresetSearch != null) txtPresetSearch.Enabled = true;
             chkVnicHost.Enabled = true; if (txtPassword != null) txtPassword.Enabled = true; if (txtWhitelist != null) txtWhitelist.Enabled = true;
             lblHostStatus.Text = "";
             if (cmbGuests != null) { cmbGuests.Items.Clear(); }
