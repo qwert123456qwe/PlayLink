@@ -27,7 +27,6 @@
 - **47 个常见联机游戏端口预设**（可手动改）：Minecraft Java/基岩版、泰拉瑞亚、星露谷、**沙丘蟹行者 DuneCrawl / Among Us**（选中自动勾选虚拟网卡）、饥荒联机版（含洞穴端口）、英灵神殿、幻兽帕鲁、**木筏求生 Raft**（udp:27015-27016）、雾锁王国、方舟：生存进化 / 生存飞升、森林 / 森林之子、七日杀、深岩银河、致命公司、僵尸毁灭工程、夜族崛起、地心护核者、异星工厂、幸福工厂、雨中冒险2、无主之地2、求生之路2 / 起源引擎、GMod、魔兽争霸3、帝国时代2 决定版、未转变者、腐蚀、潜渊症、星界边境、武装突袭3、DayZ、流放者柯南、杀戮空间2、FiveM（GTA5）、OpenTTD、反恐精英1.6 / 半条命（GoldSrc）、**太空工程师 Space Engineers、SCP：秘密实验室、Teeworlds（DDNet 等）、Xonotic、OpenRA（命令与征服/红警开源版）、tModLoader（泰拉瑞亚模组版）、Sven Co-op**（v1.5.0 新增 8 个）；另支持从云端更新更多预设。
 - **自动检测运行中的游戏 + 端口自动校验**：默认每 2 秒扫描一次系统进程，识别到已支持的游戏后自动选中对应预设，并读取该进程实际监听的端口：与预设一致就保持不变，不一致自动改成实际端口；未收录的游戏也会自动切到「自定义」并按实际端口填好。同时按预设自动勾选/取消「启用虚拟网卡」（房主页和加入页同步勾选）；也可点「检测游戏」立即检测，或取消勾选「自动监听运行中的游戏」关闭该功能。
 - **无需公网 IP、无需改路由器 / 端口映射**。
-- 附带命令行模式（`--cli host/join`），方便无界面运行和自动化测试。
 
 ## 使用（三步）
 
@@ -66,22 +65,6 @@ DuneCrawl 的联机设置里有多种联网方式（Steam / Cross Platform / EOS
 3. 游戏内：Esc → 在线（Online）→ 把「Networking System / 网络系统」选成「LAN Only」→「开始在线游戏」。
 4. 朋友：进入「加入房间（朋友）」页**勾选「启用虚拟网卡」**→ 输入房间码加入；游戏内同样把网络系统选「LAN Only」→ 点「加入在线游戏」，即可在列表里看到房主的房间（局域网广播经虚拟网卡自动转发）。
 5. 如果不想用虚拟网卡：游戏自身也提供 Cross Platform（Photon）/ EOS Cross Platform（4 位加入码）在线联机，不经过本工具；端口转发模式对 LAN Only 的自动搜房无效（游戏没有直连 IP 入口）。
-
-## 命令行模式
-
-```
-PlayLink.exe --cli host --code ABC123 --ports tcp:25565,udp:24642 [--target 127.0.0.1] [--relay-only] [--duration 秒] [--logfile 路径]
-PlayLink.exe --cli join --code ABC123 [--bind 127.0.0.1|0.0.0.0] [--relay-only] [--duration 秒] [--logfile 路径]
-PlayLink.exe --help
-PlayLink.exe --version            # 显示版本号（当前 v1.6.0）
-PlayLink.exe --update-presets [URL]  # 从云端地址下载预设列表并缓存（不填 URL 时用已保存的地址）
-```
-
-虚拟网卡相关参数（房主、朋友都加 `--vnic` 才会启用）：
-
-```
-[--vnic] [--vnic-name 网卡名]   # 默认网卡名 PlayLink；同机双开测试可用 PlayLinkH / PlayLinkG 区分
-```
 
 ## 目录结构
 
