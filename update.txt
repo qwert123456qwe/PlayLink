@@ -1,4 +1,4 @@
-version=1.8.0
-url=https://github.com/qwert123456qwe/PlayLink/releases/download/v1.8.0/PlayLink.exe
-sha256=74abcc770f52ea90cb30a455a81a8e2ad2175ea81ca789d8178f75f66d887673
-notes=1. 预设链接指向 GitHub，启动自动同步云端预设\n2. 启动自动检测新版本并提示是否立即更新\n3. 修复与优化：更新弹窗与下载校验流程
+version=1.8.1
+url=https://github.com/qwert123456qwe/PlayLink/releases/download/v1.8.1/PlayLink.exe
+sha256=95e91f16bab2b0d3c04f238a3b442c84e5ead7153e86d492da06b0077c8fa302
+notes=1. 新增 64 个游戏预设，总数达到 111 个\n2. 预设源默认链接 GitHub，启动自动同步\n3. 启动自动检测新版本并提示更新
