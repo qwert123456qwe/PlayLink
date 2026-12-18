@@ -100,6 +100,7 @@ namespace PlayLink
             BackColor = CBg;
             ForeColor = CText;
             Font = new Font("Microsoft YaHei UI", 9.5f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             DoubleBuffered = true;
             HandleCreated += delegate { Native.TryDarkTitleBar(Handle); };
 
