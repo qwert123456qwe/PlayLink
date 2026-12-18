@@ -1,4 +1,4 @@
-# PlayLink 预设游戏清单（47 个）
+# PlayLink 预设游戏清单（111 个）
 
 | # | 游戏 | 默认端口 |
 |---|------|----------|
@@ -49,3 +49,67 @@
 | 45 | OpenRA（命令与征服/红警开源版） | `tcp:1234,udp:1234` |
 | 46 | tModLoader（泰拉瑞亚模组版） | `tcp:7777` |
 | 47 | Sven Co-op（半条命联机模组） | `udp:27015` |
+| 48 | Vintage Story | `tcp:42420` |
+| 49 | Necesse | `tcp:14159` |
+| 50 | Portal Knights | `udp:7777` |
+| 51 | StarCraft: Brood War / Remastered | `udp:6112` |
+| 52 | Warcraft II: Battle.net Edition | `udp:6112` |
+| 53 | Star Wars Jedi Knight: Jedi Academy | `udp:29070` |
+| 54 | Quake III Arena | `udp:27960` |
+| 55 | Quake Live | `udp:27960` |
+| 56 | Wolfenstein: Enemy Territory | `udp:27960` |
+| 57 | Unreal Tournament 2004 | `udp:7777` |
+| 58 | Unreal Tournament 3 | `udp:7777` |
+| 59 | Unreal Tournament (UT99) | `udp:7777` |
+| 60 | Zandronum (Doom 联机) | `udp:10666` |
+| 61 | AssaultCube | `udp:28763` |
+| 62 | Warsow | `udp:44400` |
+| 63 | Sauerbraten (Cube 2) | `udp:28785` |
+| 64 | 0 A.D. | `udp:20595` |
+| 65 | Battle for Wesnoth | `tcp:15000` |
+| 66 | SuperTuxKart | `udp:2757` |
+| 67 | Hedgewars | `udp:46631` |
+| 68 | Beyond All Reason | `udp:8452` |
+| 69 | Counter-Strike 2 / CS:GO | `udp:27015` |
+| 70 | Team Fortress 2 | `udp:27015` |
+| 71 | Counter-Strike: Source | `udp:27015` |
+| 72 | Portal 2 | `udp:27015` |
+| 73 | No More Room in Hell | `udp:27015` |
+| 74 | Zombie Panic! Source | `udp:27015` |
+| 75 | Insurgency (2014) | `udp:27015` |
+| 76 | Day of Defeat: Source | `udp:27015` |
+| 77 | Alien Swarm: Reactive Drop | `udp:27015` |
+| 78 | Mount & Blade: Warband | `udp:7240` |
+| 79 | Borderlands 3 | `udp:7777` |
+| 80 | Tiny Tina's Wonderlands | `udp:7777` |
+| 81 | Borderlands: The Pre-Sequel | `udp:7777` |
+| 82 | Halo: Combat Evolved | `udp:2302` |
+| 83 | Call of Duty 4: Modern Warfare | `udp:28960` |
+| 84 | Call of Duty: Modern Warfare 2 | `udp:28960` |
+| 85 | Call of Duty: World at War | `udp:28960` |
+| 86 | Assetto Corsa | `tcp:9600,udp:9600` |
+| 87 | Assetto Corsa Competizione | `tcp:9231,udp:9231` |
+| 88 | DCS World | `tcp:10308,udp:10308` |
+| 89 | Farming Simulator 22 | `udp:10823` |
+| 90 | Farming Simulator 25 | `udp:10823` |
+| 91 | Farming Simulator 19 | `udp:10823` |
+| 92 | Farming Simulator 17 | `udp:10823` |
+| 93 | Green Hell | `udp:8766,udp:27015` |
+| 94 | Icarus | `udp:17777` |
+| 95 | Avorion | `udp:27015,udp:27020` |
+| 96 | Empyrion - Galactic Survival | `udp:30000` |
+| 97 | Scrap Mechanic | `udp:27015` |
+| 98 | Stationeers | `udp:27017` |
+| 99 | Northgard | `udp:6400` |
+| 100 | Civilization V | `tcp:27015,udp:27015` |
+| 101 | BeamNG.drive | `udp:30814` |
+| 102 | Wreckfest | `udp:42000` |
+| 103 | rFactor 2 | `udp:34297` |
+| 104 | Automobilista 2 | `udp:9000` |
+| 105 | Euro Truck Simulator 2 / American Truck Simulator | `udp:27015` |
+| 106 | Project CARS 2 | `udp:27015` |
+| 107 | Battlefield 1942 | `udp:14567` |
+| 108 | Battlefield 2 | `udp:16567` |
+| 109 | Star Wars: Battlefront II (2005) | `udp:3658` |
+| 110 | Medal of Honor: Allied Assault | `udp:12203` |
+| 111 | Return to Castle Wolfenstein | `udp:27960` |
