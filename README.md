@@ -78,7 +78,7 @@ PlayLink/
 │  ├─ Updater.cs         应用内自动更新：拉取更新清单、下载校验 SHA-256、延迟替换并重启
 │  ├─ EosRuntime.cs      Epic 网络登录与 P2P 收发（单 SDK 线程、平台常驻、配置解析）
 │  ├─ EosNative.cs       EOSSDK 动态加载与原生接口绑定
-│  ├─ Cli.cs             命令行模式与日志
+│  ├─ Cli.cs             内部辅助与日志
 │  ├─ Presets.cs         常见联机游戏端口预设（含进程名/窗口标题识别、未收录游戏兜底识别）
 │  ├─ NetPorts.cs        读取进程实际监听的 TCP/UDP 端口（iphlpapi），用于端口自动校验
 │  ├─ Session.cs         房间信令编排：HostEngine / GuestEngine / PeerLink（直连与中继协商）
@@ -135,13 +135,6 @@ PlayLink/
 - 生命周期：房间停止 / 断开连接 / 程序退出时自动结束会话并删除虚拟网卡；虚拟网卡不可用（非管理员、32 位系统、驱动加载失败等）时记录中文原因并自动继续用普通「端口转发模式」，不影响基础联机。
 - 打开虚拟网卡后**端口转发模式仍然同时生效**（朋友连 `127.0.0.1:端口` 照常可用）。
 
-**命令行用法**
-
-```
-PlayLink.exe --cli host --code ABC123 --ports tcp:25565 --vnic [--vnic-name PlayLink]          # 日志 [ROOM] 行末尾会出现 vnic=10.77.0.1
-PlayLink.exe --cli join --code ABC123 --vnic [--vnic-name PlayLink]                          # 日志 [STATE] 3 行会出现 vip=10.77.0.2
-```
-
 
 ## Epic 网络（Epic Online Services P2P）
 
@@ -167,15 +160,6 @@ PlayLink.exe --cli join --code ABC123 --vnic [--vnic-name PlayLink]             
 - 原生 ABI 结构体/版本常量对齐官方 EOS C# SDK（OPTIONS_API_LATEST=15、P2P SendPacket v3、ReceivePacket v2、GetNextReceivedPacketSize v2、Connect Login v2 等）。
 - 线程安全：所有 EOS 调用（`EOS_Platform_Tick`、登录、收发包、接受连接请求）都在一个专用 SDK 线程里串行执行，其他线程只通过队列投递，避免多线程并发调用 EOSSDK 引起崩溃。
 - 重新登录：EOS 平台在程序运行期间常驻不释放（EOS SDK 1.20 实测不支持同进程 Shutdown 后再 Initialize，用失败过的凭据释放后重建平台也会崩溃）。同一套配置点「保存并登录」时直接复用已有平台重新登录；**修改了配置串再保存时，程序会自动重启一次并用新配置登录**（窗口闪一下属正常，不需要手动操作）。
-
-**命令行用法**
-
-```
-PlayLink.exe --cli host --code ABC123 --ports tcp:25565 --eos "ProductId|SandboxId|DeploymentId|ClientId|ClientSecret"
-PlayLink.exe --cli join --code ABC123 --eos-config eos_config.txt
-```
-
-不带 `--eos` / `--eos-config` 时自动读取 `%APPDATA%\PlayLink\eos_config.txt`；加 `--no-eos` 可强制关闭 Epic 网络。
 
 ## 性能优化（本轮）
 
