@@ -25,6 +25,59 @@ namespace PlayLink
             new string[] { "mqtt.eclipseprojects.io", "8883", "1" },
             new string[] { "mqtt.eclipseprojects.io", "1883", "0" }
         };
+        static List<string[]> brokerOrder;
+        static readonly object brokerOrderLock = new object();
+
+        static int ProbeTcp(string host, int port, int timeoutMs)
+        {
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            TcpClient c = new TcpClient();
+            try
+            {
+                IAsyncResult ar = c.BeginConnect(host, port, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) return -1;
+                c.EndConnect(ar);
+                sw.Stop();
+                return (int)sw.ElapsedMilliseconds;
+            }
+            catch { return -1; }
+            finally { try { c.Close(); } catch { } }
+        }
+
+        // 首次连接时并行探测各公共服务器 TCP 延迟，优先使用最快节点（减少信令/中继等待；数据始终端到端加密）
+        static List<string[]> GetBrokerOrder()
+        {
+            lock (brokerOrderLock)
+            {
+                if (brokerOrder != null) return brokerOrder;
+                string[][] copy = new string[Brokers.Length][];
+                for (int i = 0; i < Brokers.Length; i++) copy[i] = (string[])Brokers[i].Clone();
+                int[] ms = new int[copy.Length];
+                Thread[] ts = new Thread[copy.Length];
+                for (int i = 0; i < copy.Length; i++)
+                {
+                    int idx = i;
+                    ts[i] = new Thread(delegate ()
+                    {
+                        try { ms[idx] = ProbeTcp(copy[idx][0], int.Parse(copy[idx][1]), 700); }
+                        catch { ms[idx] = -1; }
+                    });
+                    ts[i].IsBackground = true;
+                    ts[i].Start();
+                }
+                for (int i = 0; i < ts.Length; i++) { try { ts[i].Join(850); } catch { } }
+                int best = -1, bestMs = int.MaxValue;
+                for (int i = 0; i < ms.Length; i++)
+                {
+                    if (ms[i] >= 0 && ms[i] < bestMs) { bestMs = ms[i]; best = i; }
+                }
+                List<string[]> ordered = new List<string[]>();
+                if (best >= 0) ordered.Add(copy[best]);
+                for (int i = 0; i < copy.Length; i++) if (i != best) ordered.Add(copy[i]);
+                brokerOrder = ordered;
+                return brokerOrder;
+            }
+        }
 
         TcpClient tcp;
         Stream stream;
@@ -104,7 +157,11 @@ namespace PlayLink
                 }
             }
             catch { }
-            for (int i = 0; i < Brokers.Length; i++) list.Add(Brokers[i]);
+            bool hasCustom = list.Count > 0;
+            List<string[]> defaults = GetBrokerOrder();
+            for (int i = 0; i < defaults.Count; i++) list.Add(defaults[i]);
+            if (!hasCustom && defaults.Count > 0)
+                Log("已自动按延迟排序公共服务器，优先: " + defaults[0][0] + ":" + defaults[0][1] + (defaults[0][2] == "1" ? " (TLS)" : " (普通连接，数据端到端加密)"));
             for (int i = 0; i < list.Count; i++)
             {
                 string h = list[i][0];
@@ -490,17 +547,18 @@ namespace PlayLink
                 {
                     Thread.Sleep(retryDelay);
                     if (closed) return;
-                    for (int i = 0; i < Brokers.Length && !closed && !connected; i++)
+                    List<string[]> defaults = GetBrokerOrder();
+                    for (int i = 0; i < defaults.Count && !closed && !connected; i++)
                     {
                         try
                         {
                             try { TcpClient old = tcp; if (old != null) old.Close(); } catch { }
-                            useTls = Brokers[i][2] == "1";
-                            ConnectInternal(Brokers[i][0], int.Parse(Brokers[i][1]));
-                            currentBroker = Brokers[i][0] + (useTls ? "" : "（非加密）");
+                            useTls = defaults[i][2] == "1";
+                            ConnectInternal(defaults[i][0], int.Parse(defaults[i][1]));
+                            currentBroker = defaults[i][0] + (useTls ? "" : "（非加密）");
                             connected = true;
                             ResubscribeAll();
-                            Log("已重新连接服务器: " + Brokers[i][0] + (useTls ? " (TLS)" : " (普通连接)"));
+                            Log("已重新连接服务器: " + defaults[i][0] + (useTls ? " (TLS)" : " (普通连接)"));
                             FlushPending();
                             retryDelay = 500;
                             Action h = OnReconnected; if (h != null) h();
