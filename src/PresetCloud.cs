@@ -112,11 +112,11 @@ namespace PlayLink
         {
             err = null;
             if (string.IsNullOrEmpty(url)) { err = "未配置预设更新地址"; return 0; }
+            string origUrl = url;
             string text = Download(url, out err);
             if (text == null && string.Equals(url, DefaultUrl, StringComparison.OrdinalIgnoreCase))
             {
                 text = Download(FallbackUrl, out err);
-                if (text != null) url = FallbackUrl;
             }
             if (text == null) return 0;
             List<Preset> list = ParseText(text);
@@ -125,7 +125,7 @@ namespace PlayLink
             {
                 if (!Directory.Exists(EosConfig.ConfigDir)) Directory.CreateDirectory(EosConfig.ConfigDir);
                 File.WriteAllText(CacheFile, text, new UTF8Encoding(false));
-                SaveUrl(url);
+                SaveUrl(origUrl); // 即使本次走了镜像，也保留原始地址（默认 GitHub），下次仍优先尝试 GitHub
             }
             catch (Exception ex) { err = "写入缓存失败: " + ex.Message; return 0; }
             return list.Count;
