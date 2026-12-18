@@ -1,4 +1,4 @@
 version=1.8.0
 url=https://github.com/qwert123456qwe/PlayLink/releases/download/v1.8.0/PlayLink.exe
-sha256=8821bea454727a07ded9b09a648994559fad7a9b98e67277790b52ec1c9f6252
+sha256=a257528f16e1f5bda086f6e933781f3e2d000a3e9a2504e7cdc8a21177967004
 notes=1. 预设源默认链接 GitHub，启动时自动同步最新游戏预设（内置 111 个）\n2. 启动时自动检测新版本并提示是否更新
