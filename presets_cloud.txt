@@ -48,3 +48,68 @@ Xonotic|udp:26000|朋友：多人游戏 → 服务器地址填 127.0.0.1:26000|0
 OpenRA（命令与征服/红警开源版）|tcp:1234,udp:1234|朋友：多人游戏 → 直接连接 → 127.0.0.1:1234|0|OpenRA|
 tModLoader（泰拉瑞亚模组版）|tcp:7777|朋友：多人模式 → 通过 IP 加入 → 127.0.0.1:7777|0|tModLoader,tModLoader64|
 Sven Co-op（半条命联机模组）|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|svencoop|
+
+Vintage Story|tcp:42420|朋友：多人游戏 → 通过 IP 加入 → 127.0.0.1:42420|0|Vintagestory|
+Necesse|tcp:14159|朋友：多人游戏 → 加入 → 输入 127.0.0.1:14159|0|Necesse|
+Portal Knights|udp:7777|朋友：加入游戏 → 输入 127.0.0.1:7777|0|PortalKnights|
+StarCraft: Brood War / Remastered|udp:6112|朋友：多人游戏 → 局域网 → 输入 127.0.0.1|0|StarCraft,StarCraft Remastered|
+Warcraft II: Battle.net Edition|udp:6112|朋友：多人游戏 → 局域网 → 输入 127.0.0.1|0|Warcraft II BNE,Warcraft II|
+Star Wars Jedi Knight: Jedi Academy|udp:29070|朋友：控制台 connect 127.0.0.1:29070|0|jamp,jediacademy|
+Quake III Arena|udp:27960|朋友：控制台 connect 127.0.0.1:27960|0|quake3,ioquake3|
+Quake Live|udp:27960|朋友：控制台 connect 127.0.0.1:27960|0|quakelive,quakelive_steam|
+Wolfenstein: Enemy Territory|udp:27960|朋友：控制台 connect 127.0.0.1:27960|0|et,etl|
+Unreal Tournament 2004|udp:7777|朋友：控制台 open 127.0.0.1:7777|0|ut2004|
+Unreal Tournament 3|udp:7777|朋友：控制台 open 127.0.0.1:7777|0|UT3|
+Unreal Tournament (UT99)|udp:7777|朋友：控制台 open 127.0.0.1:7777|0|UT,UnrealTournament|
+Zandronum (Doom 联机)|udp:10666|朋友：控制台 connect 127.0.0.1:10666|0|zandronum,zandronum-server|
+AssaultCube|udp:28763|朋友：控制台 connect 127.0.0.1:28763|0|assaultcube,ac_client|
+Warsow|udp:44400|朋友：控制台 connect 127.0.0.1:44400|0|warsow,warsow_x64|
+Sauerbraten (Cube 2)|udp:28785|朋友：控制台 connect 127.0.0.1:28785|0|sauerbraten,sauer_client|
+0 A.D.|udp:20595|朋友：多人游戏 → 加入游戏 → 输入 127.0.0.1:20595|0|pyrogenesis|
+Battle for Wesnoth|tcp:15000|朋友：多人游戏 → 连接服务器 → 127.0.0.1:15000|0|wesnoth|
+SuperTuxKart|udp:2757|朋友：多人游戏 → 加入服务器 → 127.0.0.1:2757|0|supertuxkart|
+Hedgewars|udp:46631|朋友：创建/加入局域网游戏 → 127.0.0.1|0|hedgewars|
+Beyond All Reason|udp:8452|朋友：多人游戏 → 直接连接 → 127.0.0.1:8452|0|spring,springlobby|
+Counter-Strike 2 / CS:GO|udp:27015|朋友：控制台 connect 127.0.0.1:27015（或局域网列表刷新）|0|cs2,csgo|
+Team Fortress 2|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|tf_win64|Team Fortress
+Counter-Strike: Source|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|hl2|Counter-Strike
+Portal 2|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|portal2|
+No More Room in Hell|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|nmrih|
+Zombie Panic! Source|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|zps|
+Insurgency (2014)|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|insurgency|
+Day of Defeat: Source|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|hl2|Day of Defeat
+Alien Swarm: Reactive Drop|udp:27015|朋友：控制台 connect 127.0.0.1:27015|0|swarm,reactivedrop|
+Mount & Blade: Warband|udp:7240|朋友：多人游戏 → 加入游戏 → 输入 127.0.0.1:7240|0|mb_warband|
+Borderlands 3|udp:7777|朋友：加入游戏 → 局域网 → 搜索 127.0.0.1|0|Borderlands3|
+Tiny Tina's Wonderlands|udp:7777|朋友：加入游戏 → 局域网 → 搜索 127.0.0.1|0|Wonderlands|
+Borderlands: The Pre-Sequel|udp:7777|朋友：局域网游戏 → 搜索 127.0.0.1|0|BorderlandsPreSequel|
+Halo: Combat Evolved|udp:2302|朋友：多人游戏 → 加入局域网游戏 → 127.0.0.1:2302|0|halo,HaloEP|
+Call of Duty 4: Modern Warfare|udp:28960|朋友：控制台 connect 127.0.0.1:28960|0|iw3mp|
+Call of Duty: Modern Warfare 2|udp:28960|朋友：控制台 connect 127.0.0.1:28960|0|iw4mp|
+Call of Duty: World at War|udp:28960|朋友：控制台 connect 127.0.0.1:28960|0|iw5mp|
+Assetto Corsa|tcp:9600,udp:9600|朋友：内容管理器 → 在线 → 局域网 → 输入 127.0.0.1:9600|0|acs,AssettoCorsa|
+Assetto Corsa Competizione|tcp:9231,udp:9231|朋友：多人游戏 → 局域网 → 输入 127.0.0.1:9231|0|AC2-Win64-Shipping|
+DCS World|tcp:10308,udp:10308|朋友：多人游戏 → 加入服务器 → 127.0.0.1:10308|0|DCS|
+Farming Simulator 22|udp:10823|朋友：多人游戏 → 加入游戏 → 输入 127.0.0.1:10823|0|FarmingSimulator2022|
+Farming Simulator 25|udp:10823|朋友：多人游戏 → 加入游戏 → 输入 127.0.0.1:10823|0|FarmingSimulator2025|
+Farming Simulator 19|udp:10823|朋友：多人游戏 → 加入游戏 → 输入 127.0.0.1:10823|0|FarmingSimulator2019|
+Farming Simulator 17|udp:10823|朋友：多人游戏 → 加入游戏 → 输入 127.0.0.1:10823|0|FarmingSimulator2017|
+Green Hell|udp:8766,udp:27015|朋友：多人游戏 → 加入 → 输入 127.0.0.1|0|GH-Win64-Shipping,GreenHell|
+Icarus|udp:17777|朋友：加入游戏 → 输入 127.0.0.1:17777|0|Icarus-Win64-Shipping|
+Avorion|udp:27015,udp:27020|朋友：加入游戏 → 输入 127.0.0.1|0|Avorion|
+Empyrion - Galactic Survival|udp:30000|朋友：加入游戏 → 输入 127.0.0.1:30000|0|EmpyrionLauncher,Empyrion|
+Scrap Mechanic|udp:27015|朋友：加入游戏 → 输入 127.0.0.1:27015|0|ScrapMechanic|
+Stationeers|udp:27017|朋友：多人游戏 → 加入 → 输入 127.0.0.1:27017|0|Stationeers|
+Northgard|udp:6400|朋友：多人游戏 → 加入游戏 → 输入 127.0.0.1:6400|0|Northgard|
+Civilization V|tcp:27015,udp:27015|朋友：多人游戏 → 局域网 → 刷新列表或连接 127.0.0.1|0|CivilizationV_DX11,CivilizationV|
+BeamNG.drive|udp:30814|朋友：多人游戏 → 直接连接 → 127.0.0.1:30814|0|BeamNG.drive|
+Wreckfest|udp:42000|朋友：多人游戏 → 加入服务器 → 127.0.0.1:42000|0|Wreckfest_x64,Wreckfest|
+rFactor 2|udp:34297|朋友：多人游戏 → 直接连接 → 127.0.0.1:34297|0|rFactor2|
+Automobilista 2|udp:9000|朋友：多人游戏 → 直接连接 → 127.0.0.1:9000|0|AMS2AVX,AMS2|
+Euro Truck Simulator 2 / American Truck Simulator|udp:27015|朋友：车队模式 → 加入 → 127.0.0.1（以实际端口为准）|0|eurotrucks2,amtrucks|
+Project CARS 2|udp:27015|朋友：多人游戏 → 直接连接 → 127.0.0.1:27015|0|pCARS2AVX,pCARS2|
+Battlefield 1942|udp:14567|朋友：多人游戏 → 局域网 → 输入 127.0.0.1:14567|0|bf1942|
+Battlefield 2|udp:16567|朋友：多人游戏 → 局域网 → 输入 127.0.0.1:16567|0|bf2|
+Star Wars: Battlefront II (2005)|udp:3658|朋友：多人游戏 → 局域网 → 输入 127.0.0.1:3658|0|BattlefrontII|
+Medal of Honor: Allied Assault|udp:12203|朋友：多人游戏 → 局域网 → 输入 127.0.0.1:12203|0|mohaa|
+Return to Castle Wolfenstein|udp:27960|朋友：控制台 connect 127.0.0.1:27960|0|wolfmp,WolfET|
