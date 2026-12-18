@@ -55,17 +55,10 @@
 - `tcp:` / `udp:` 指定协议；只写数字（如 `25565`）= 同时映射 TCP 和 UDP；
 - `a-b` 表示端口范围（最多 33 个）；总共最多 40 个端口。
 
-## 协议概要
+## 连接与加密
 
-- **信令**：公共 MQTT 服务器 `broker.emqx.io:8883(TLS)`（失败依次尝试同一服务器 1883、`test.mosquitto.org`、`mqtt.eclipseprojects.io`）。主题 `playlink/v2/<房间码>/sig`：`beacon / join / accept / direct / leave / bye`；`beacon/accept/join` 附带 `&k=` ECDH 公钥，`&v=` 分配虚拟 IP。
-- **应用层加密**：建立连接时双方用 ECDH P-256 协商共享密钥（信令交换公钥），派生两把 32 字节密钥分别用于 AES-256-CBC（PKCS7）与 HMAC-SHA256；每条消息随机 16 字节 IV + 16 字节截断 MAC（先加密后认证，encrypt-then-MAC），格式 `[版本1][IV16][密文][MAC16]`。不可靠 IPPKT 帧整包加解密；可靠/中继/Epic 帧在分片重组完成后再整包校验解密，损坏或伪造帧直接丢弃由重传恢复。中继 PING/PONG 心跳保持明文只用于保活与 RTT 测量。
-- **断线自动降级**：`FailoverChannel` 把主通道（直连 UDP 或 Epic P2P）与热备中继包成一个逻辑通道；主通道 12 秒无对端数据（或 Epic 6 秒未连通）时把发送方向切到中继并通知界面更新连接方式，同时继续转发主通道残留帧保证严格有序、不丢帧；对端在备用通道收到应用数据也会同步切换；只有主备都失效才判定断线。
-- **连接质量**：直连/Epic 通道在可靠消息 ACK 上做平滑 RTT（最近样本加权 7:1，仅统计未重传消息）并统计重传率估算丢包；中继通道用每 2 秒 PING/PONG 时间戳测 RTT；界面每秒刷新显示。
-- **UPnP / NAT-PMP**：`UdpHub.Discover` 结束后后台调用 `NatMapper`：先向网关 UDP 5351 发 NAT-PMP 请求（取外部 IP + 申请 UDP 映射，3 次重试），失败则 SSDP 搜 IGD → 取 WANIPConnection/WANPPPConnection 的 controlURL → SOAP AddPortMapping / GetExternalIPAddress；成功后把 `公网IP:端口` 原子追加到候选地址列表。
-- **局域网发现**：房主每秒向 `255.255.255.255` 以及各网卡定向广播地址的 UDP `47899` 发送 `PLDISC1|<房间码>|<端口配置>`；朋友端监听端口维护 8 秒内活跃房间，加入页按钮显示房间码，点击即填入并加入；不影响正常联网/中继。
-- **直连**：双方各自绑定 UDP 套接字并用 STUN 得到公网映射，经信令交换候选地址后同时打洞；双方都收到对端数据包并回告 `direct` 后建立 `ReliableUdpChannel`（消息分片 1100B、滑动窗口 128、累计 ACK + 64 位 SACK、RTO 重传、12 秒无包判定断开）。虚拟网卡的 `IPPKT` 包走同一通道上的**不可靠快速路径**（`UNREL` 包：不排队、不占窗口、不重传，单包直投递、超长 IP 包分片尽力重组，600ms 未收齐自动丢弃），避免丢包引起队头阻塞。
-- **中继**：每对房主↔朋友两条 MQTT 主题 `.../d/<gid>/gu` 与 `.../d/<gid>/hg`，QoS0，帧最大 ~8KB。
-- **隧道帧**：`OPEN(sid,proto,port)`、`OPENR`、`DATA`、`UDP`、`FIN`、`RST`、`PORTS`，以及虚拟网卡用的 `IPPKT`（原始 IPv4 包，每条隧道流起始帧带 `&vip=` 标识朋友虚拟 IP）。虚拟网卡模式下 `IPPKT` 在直连 / Epic 通道上不占可靠消息序号，可靠帧（OPEN/DATA/PORTS/READY 等）仍按原逻辑传输。
+- 信令与中继走公共 MQTT 服务器；直连优先尝试 UDP 打洞 / IPv6 / Epic P2P，失败或中途断开自动降级到服务器中继，连接不中断。
+- 所有通道启用端到端加密（ECDH P-256 协商密钥 + AES-256-CBC + HMAC-SHA256），防窃听与篡改。
 
 ## 虚拟网卡（虚拟局域网 10.77.0.0/24）
 
@@ -78,20 +71,11 @@
 3. 朋友：「加入房间（朋友）」页也勾选「启用虚拟网卡」→ 输入房间码加入。连上后本机虚拟网卡 IP 为 `10.77.0.2`（依次 `.3`、`.4`…），加入面板会显示自己的虚拟 IP 与房主虚拟 IP。
 4. 在游戏里选择「局域网」模式即可：局域网广播/组播会自动经虚拟网卡转发给房主和其他朋友；也可以直接连接 `10.77.0.1`（房主）或朋友的虚拟 IP。
 
-**工作机制**
+**工作机制（简述）**
 
-- 驱动：官方 Wintun 0.14.1（`wintun\wintun.dll` 编译时内嵌到 exe 资源里，首次使用释放到 `%APPDATA%\PlayLink\wintun\` 再动态加载；exe 同目录或 `wintun\` 子目录放了新版本会优先使用）。网卡名为 `PlayLink`（按网卡名派生固定 GUID，Windows 会记住这个网络；改网卡名即得到另一块虚拟网卡，可同机同时存在）。
-- 地址规划：`10.77.0.0/24`，房主 `10.77.0.1`，朋友按加入顺序分配 `10.77.0.2` ~ `10.77.0.254`（分配结果通过信令 `accept` 里的 `&v=` 字段下发给朋友，双方在各自隧道帧上带对应的虚拟 IP 标识）。
-- 收发流程：虚拟网卡读到的本机出站 IP 包 → 封装成 `IPPKT` 隧道帧（走当前连接方式：Epic 网络 / P2P 直连 / 服务器中继，UDP/TCP 隧道帧通道）发给对端 → 对端写入自己的虚拟网卡（游戏收到，如同来自同一局域网）。直连与 Epic 通道上 `IPPKT` 走不可靠快速路径（不排队、不重传、乱序容忍），延迟接近原始 UDP；中继通道仍走 MQTT 转发。
-- 转发规则：房主充当虚拟交换机。
-  - 目的地址为广播（`255.255.255.255`、`10.77.0.255`）或组播（`224.0.0.0/4`）：泛洪给所有朋友并写入房主本机；
-  - 目的地址为房主 `10.77.0.1`：只写房主本机；
-  - 目的地址为某位朋友的虚拟 IP：转发给对应朋友；
-  - 朋友发来的泛洪包会同时写入房主本机并转发给其他朋友。
-- 本机网卡配置：固定 IP、掩码 `255.255.255.0`、无网关、MTU 1400、接口跃点 10；后台把该网络设为「专用网络」（Private），这样游戏弹窗选择「专用网络」时交易放行。
-- 生命周期：房间停止 / 断开连接 / 程序退出时自动结束会话并删除虚拟网卡；虚拟网卡不可用（非管理员、32 位系统、驱动加载失败等）时记录中文原因并自动继续用普通「端口转发模式」，不影响基础联机。
-- 打开虚拟网卡后**端口转发模式仍然同时生效**（朋友连 `127.0.0.1:端口` 照常可用）。
-
+- 使用官方 Wintun 驱动创建虚拟网卡（已内嵌，无需安装），组成 `10.77.0.0/24` 虚拟局域网：房主 `10.77.0.1`，朋友依次 `10.77.0.2`~`10.77.0.254`。
+- 游戏发出的 IP 包封装后经当前连接通道传给对端并写入虚拟网卡；房主负责在朋友间转发单播与广播/组播。
+- 停止房间或退出程序时自动删除虚拟网卡；虚拟网卡不可用时自动回退端口转发模式，不影响基础联机。
 
 ## Epic 网络（Epic Online Services P2P）
 
@@ -106,40 +90,17 @@
 5. 拼成一行：`ProductId|SandboxId|DeploymentId|ClientId|ClientSecret`，粘贴到 PlayLink 的「Epic 网络」页 → 点「**保存并登录**」。状态变成「已登录 Epic 网络」即成功。
 6. 点「复制配置串」发给朋友，对方粘贴保存一次（双方必须用同一串配置）。
 
-**工作机制**
+**工作机制（简述）**
 
-- 登录方式：Device ID 匿名登录（`EOS_Connect_CreateDeviceId` → `EOS_Connect_Login`，凭据类型 `EOS_ECT_DEVICEID_ACCESS_TOKEN`），玩家不需要 Epic 账号。
-- 信令仍走原来的 MQTT（房间码 `beacon / join / accept`，新增 `e=<EOS ProductUserId>` 字段交换双方 EOS 用户 ID）。
-- 双方都有 EOS 用户 ID 时，隧道数据改走 EOS P2P（Socket 名 `PlayLink`，Channel 0，`UnreliableUnordered`，≤1170 字节/包）；可靠性仍由 PlayLink 自己的 `ReliableUdpChannel` 负责（分片 1100B、窗口 48、累计 ACK+SACK、RTO 重传）。
-- 握手：房主在 EOS 通道发 `PORTS` 帧 → 朋友回 `READY` 帧 → 房主确认 Epic 网络真的通了才创建隧道；9 秒内未完成则双方自动切回 MQTT 中继（状态从「Epic 网络」变为「服务器中继」），不会卡死。
-- 连接请求回调里自动 `EOS_P2P_AcceptConnection`（本工具两边都按同一 socket 名通信）。
-- 运行库：`EOSSDK-Win64-Shipping.dll` 已作为资源内置在 exe 里，首次使用 EOS 时释放到 `%APPDATA%\PlayLink\eos\` 再动态加载（`LoadLibraryEx` + `GetProcAddress`）；配置保存在 `%APPDATA%\PlayLink\eos_config.txt`。若 exe 同目录 / `eos\` 子目录放了别的版本 DLL，会优先使用它。
-- 原生 ABI 结构体/版本常量对齐官方 EOS C# SDK（OPTIONS_API_LATEST=15、P2P SendPacket v3、ReceivePacket v2、GetNextReceivedPacketSize v2、Connect Login v2 等）。
-- 线程安全：所有 EOS 调用（`EOS_Platform_Tick`、登录、收发包、接受连接请求）都在一个专用 SDK 线程里串行执行，其他线程只通过队列投递，避免多线程并发调用 EOSSDK 引起崩溃。
-- 重新登录：EOS 平台在程序运行期间常驻不释放（EOS SDK 1.20 实测不支持同进程 Shutdown 后再 Initialize，用失败过的凭据释放后重建平台也会崩溃）。同一套配置点「保存并登录」时直接复用已有平台重新登录；**修改了配置串再保存时，程序会自动重启一次并用新配置登录**（窗口闪一下属正常，不需要手动操作）。
+- 双方使用同一配置串匿名登录 Epic Online Services（无需 Epic 账号），数据优先经 EOS P2P 传输；握手失败或超时自动切回服务器中继。
+- EOS 运行库已内嵌在 exe 中，无需另外安装；配置保存在 `%APPDATA%\PlayLink\eos_config.txt`。
+- 修改配置串后保存会自动重启一次以使用新配置登录。
 
 ## 更新内容（v1.8.0）
 
-1. **预设链接指向 GitHub（`PresetCloud.cs`、网页预设文件）**
-   - `PresetCloud.DefaultUrl = https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/presets_cloud.txt`，仓库根目录新增 `presets_cloud.txt`（47 条预设，格式 `名称|端口|提示|虚拟网卡0/1|进程名|窗口标题关键字`）。
-   - `ResolveUrl` 依次优先：显式传入 > 环境变量 `PLAYLINK_PRESETS_URL` > 本地 `presets_url.txt` > 默认 GitHub 地址；`Update` 在默认 GitHub raw 下载失败时自动改用 jsDelivr 镜像，成功后写入本地缓存与预设源地址。
-   - 软件启动后约 1.2 秒在后台自动从 GitHub 同步预设（不弹窗，日志记录「[预设] 已自动从 GitHub 同步 N 条预设」）；预设页按钮无需再输入 URL 即可直接更新；预设页状态文字标明「预设源：GitHub」。
-
-2. **启动自动检测更新并提示是否更新（`Updater.cs`、`Ui.cs`）**
-   - `Updater.DefaultUrl = https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/update.txt`，`ResolveUrl` 未配置自定义地址时默认使用该 GitHub 清单；拉取默认地址失败自动尝试 jsDelivr 镜像。
-   - 新增 `StartAutoUpdateCheck()`：启动 1.5 秒后后台检查 GitHub 更新清单；发现新版本弹窗显示版本号、更新说明，并询问「是否立即下载并自动重启更新？（选择「否」将继续使用当前版本）」。选择「是」进入下载 → 校验 SHA-256 → 延迟替换并重启流程；已是最新或检查失败只写日志/状态，不打扰使用。
-   - 高级设置页的「检查更新」按钮与启动自动检测共用 `PromptAndMaybeDownloadUpdate` / `BeginDownloadUpdate` 逻辑；状态标签初始文案提示会启动自动检测。
-   - 仓库根目录新增 `update.txt` 更新清单，随每次发布更新 `version`、`url`、`sha256`、`notes`。
-
-- 版本号迭代到 **v1.8.0**（`Util.cs` / `Program.cs` 程序集属性 1.8.0.0 / 1.8.0、界面标题与顶栏徽标同步）。
-
-## 测试结果（v1.8.0 本机实测）
-
-- 编译：`build.bat` 编译成功，单文件 `PlayLink.exe` 20,603,904 字节，文件版本 1.8.0.0。
-- 预设 GitHub 云端：`presets_cloud.txt` 共 47 条游戏预设（与内置一致，可直接在 GitHub 编辑扩展）；`PresetCloud.Update` 本地 HTTP 模拟下载并解析成功 `n=47`，合并后 `Presets.All=48`（含「自定义」），`presets_url.txt` 自动记录来源。
-- 启动自动更新弹窗：本机 HTTP 模拟清单 `version=1.9.0`，启动约 1.5 秒后自动弹出「PlayLink 应用更新」提示框，UI 自动化读取到完整文案「自动检测到 PlayLink 新版本 v1.9.0（当前 v1.8.0）……更新说明……是否立即下载并自动重启更新？（选择「否」将继续使用当前版本）」；选择「否」后程序保持运行。`Updater.Check` 对 1.9.0 清单返回 `hasUpdate=True`、多行说明解析正确；当前版本 1.8.0 清单返回 `hasUpdate=False`。
-- 回归：`e2e.ps1 -Mode direct` PASS；启动 5 秒 GUI 正常（内存约 72 MB，无 `playlink_error.log` 异常）。
-
+- 预设源链接到 GitHub，启动时自动同步最新游戏预设
+- 启动时自动检测新版本并提示是否更新
+- 优化预设同步与更新流程
 ## 已知限制（重要）
 
 - **Epic 网络需要你自己的 EOS 配置**：Epic 不为第三方工具提供公共凭据，必须按上面步骤注册一个免费 EOS 应用；不配置时一切照旧（打洞 / 中继）。已用真实 EOS 凭据验证登录链路和「握手失败自动退回中继」；**两台不同设备/不同 Epic 账号之间的 EOS P2P 数据通道未能在同一台电脑上做端到端实测**（同一台电脑设备 ID 相同、EOS 用户 ID 相同，EOS 不允许自己连自己）。如遇登录失败，界面会直接显示 EOS 返回码与中文原因。
