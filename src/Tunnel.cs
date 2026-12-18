@@ -28,6 +28,8 @@ namespace PlayLink
         readonly ConcurrentDictionary<string, uint> udpGuestByRemote = new ConcurrentDictionary<string, uint>();
         // 房主侧：OPEN 之后、到本机游戏连接建立完成之前先到的 DATA 帧暂存于此（直连低延迟时很常见）
         readonly ConcurrentDictionary<uint, List<byte[]>> earlyData = new ConcurrentDictionary<uint, List<byte[]>>();
+        // 直连快速通道下 UDP 数据报可能早于 OPEN 帧到达房主，先暂存，OPEN 建立后立即补发
+        readonly ConcurrentDictionary<uint, List<byte[]>> earlyUdp = new ConcurrentDictionary<uint, List<byte[]>>();
         readonly object routeLock = new object(); // 保护 streams 查找与 earlyData 交接，避免建立瞬间数据乱序/丢失
         public volatile bool ReadySeen; // 收到对端 READY 帧（Epic 通道握手确认）
         readonly List<TcpListener> listeners = new List<TcpListener>();
@@ -280,21 +282,33 @@ namespace PlayLink
                 case Frame.UDP:
                     {
                         StreamEntry e;
-                        if (!streams.TryGetValue(sid, out e)) break;
+                        if (!streams.TryGetValue(sid, out e))
+                        {
+                            if (isHost)
+                            {
+                                // 游戏 UDP 走不可靠快速路径，可能比 OPEN 帧先到：暂存后在 HandleOpen 中按序补发
+                                lock (routeLock)
+                                {
+                                    if (streams.TryGetValue(sid, out e))
+                                    {
+                                        byte[] d0 = new byte[f.Length - 5];
+                                        Buffer.BlockCopy(f, 5, d0, 0, d0.Length);
+                                        DeliverUdp(e, d0);
+                                    }
+                                    else
+                                    {
+                                        byte[] d0 = new byte[f.Length - 5];
+                                        Buffer.BlockCopy(f, 5, d0, 0, d0.Length);
+                                        List<byte[]> l = earlyUdp.GetOrAdd(sid, delegate (uint k) { return new List<byte[]>(); });
+                                        if (l.Count < 64) l.Add(d0);
+                                    }
+                                }
+                            }
+                            break;
+                        }
                         byte[] data = new byte[f.Length - 5];
                         Buffer.BlockCopy(f, 5, data, 0, data.Length);
-                        if (isHost)
-                        {
-                            if (e.GameUdp != null) { try { e.GameUdp.Send(data, data.Length); } catch { } }
-                        }
-                        else
-                        {
-                            if (e.GuestUdpRemote != null)
-                            {
-                                UdpClient u = FindListener(e.Port);
-                                if (u != null) { try { u.Send(data, data.Length, e.GuestUdpRemote); } catch { } }
-                            }
-                        }
+                        DeliverUdp(e, data);
                         break;
                     }
                 case Frame.FIN:
@@ -331,6 +345,29 @@ namespace PlayLink
             return null;
         }
 
+        void DeliverUdp(StreamEntry e, byte[] data)
+        {
+            if (e == null || data == null) return;
+            if (isHost)
+            {
+                if (e.GameUdp != null) { try { e.GameUdp.Send(data, data.Length); } catch { } }
+            }
+            else if (e.GuestUdpRemote != null)
+            {
+                UdpClient u = FindListener(e.Port);
+                if (u != null) { try { u.Send(data, data.Length, e.GuestUdpRemote); } catch { } }
+            }
+        }
+
+        void FlushEarlyUdp(StreamEntry e)
+        {
+            List<byte[]> l;
+            if (earlyUdp.TryRemove(e.Sid, out l))
+            {
+                foreach (byte[] b in l) DeliverUdp(e, b);
+            }
+        }
+
         // ---------------- 房主侧：连接本机游戏 ----------------
         void HandleOpen(uint sid, bool udp, int port)
         {
@@ -355,7 +392,11 @@ namespace PlayLink
                     u.Connect(targetHost, port);
                     StreamEntry e = new StreamEntry();
                     e.Sid = sid; e.Udp = true; e.Port = port; e.GameUdp = u;
-                    streams[sid] = e;
+                    lock (routeLock)
+                    {
+                        streams[sid] = e;
+                        FlushEarlyUdp(e);
+                    }
                     SendRaw(Frame.OpenR(sid, true));
                     Thread t = new Thread(delegate () { HostUdpRecvLoop(e); }); t.IsBackground = true; t.Start();
                     Log("已转发 UDP :" + port + " → " + targetHost + ":" + port);
@@ -379,6 +420,7 @@ namespace PlayLink
                 {
                     try { c.Close(); } catch { }
                     List<byte[]> drop; earlyData.TryRemove(sid, out drop);
+                    List<byte[]> dropUdp; earlyUdp.TryRemove(sid, out dropUdp);
                     Log("连接本机游戏 TCP " + port + " 超时（请确认游戏已经开好房间并监听该端口）");
                     SendRaw(Frame.OpenR(sid, false));
                     SendRaw(Frame.Simple(Frame.RST, sid));
@@ -402,6 +444,7 @@ namespace PlayLink
             {
                 try { c.Close(); } catch { }
                 List<byte[]> drop2; earlyData.TryRemove(sid, out drop2);
+                List<byte[]> dropUdp2; earlyUdp.TryRemove(sid, out dropUdp2);
                 Log("连接本机游戏 TCP " + port + " 失败: " + ex.Message);
                 SendRaw(Frame.OpenR(sid, false));
                 SendRaw(Frame.Simple(Frame.RST, sid));
