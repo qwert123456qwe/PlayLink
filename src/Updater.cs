@@ -20,6 +20,10 @@ namespace PlayLink
     /// <summary>应用内更新：从清单地址读取最新版本信息（支持 key=value 文本或简单 JSON），下载校验 SHA-256 后自动替换并重启。</summary>
     public static class Updater
     {
+        /// <summary>默认更新清单地址（托管在 GitHub 仓库 main 分支）。</summary>
+        public const string DefaultUrl = "https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/update.txt";
+        public const string FallbackUrl = "https://cdn.jsdelivr.net/gh/qwert123456qwe/PlayLink@main/update.txt";
+
         public static string ResolveUrl()
         {
             try
@@ -28,7 +32,13 @@ namespace PlayLink
                 if (!string.IsNullOrEmpty(env)) return env.Trim();
             }
             catch { }
-            try { return Settings.UpdateUrl; } catch { return ""; }
+            try
+            {
+                string u = Settings.UpdateUrl;
+                if (!string.IsNullOrEmpty(u)) return u;
+            }
+            catch { }
+            return DefaultUrl;
         }
 
         static string Fetch(string url, int timeoutMs)
@@ -77,7 +87,14 @@ namespace PlayLink
             err = null;
             try
             {
-                string body = Fetch(url, 10000);
+                string body = null;
+                try { body = Fetch(url, 10000); }
+                catch
+                {
+                    // 默认 GitHub raw 在部分网络下访问较慢，失败时自动尝试 jsDelivr 镜像
+                    if (string.Equals(url, DefaultUrl, StringComparison.OrdinalIgnoreCase)) body = Fetch(FallbackUrl, 10000);
+                    else throw;
+                }
                 UpdateInfo info = new UpdateInfo();
                 info.Version = Field(body, "version").TrimStart('v', 'V');
                 info.Url = Field(body, "url");

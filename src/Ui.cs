@@ -58,6 +58,8 @@ namespace PlayLink
         long lastHostUp, lastHostDown, lastGuestUp, lastGuestDown;
         int lastRateTick;
         bool rateInit;
+        bool autoUpdateChecked;
+        bool autoPresetSynced;
         // 高级设置页
         TextBox txtBroker, txtDiag;
         Button btnBrokerSave, btnBrokerClear, btnDiagRun, btnDiagSave, btnBundle, btnCfgExport, btnCfgImport, btnCheckUpdate;
@@ -139,6 +141,9 @@ namespace PlayLink
                 qualityTimer.Interval = 1000;
                 qualityTimer.Tick += delegate { RefreshQuality(); RefreshLanFound(); };
                 qualityTimer.Start();
+                // 启动后在后台自动检查 GitHub 上的软件更新与云端预设（不阻塞界面）
+                StartAutoUpdateCheck();
+                StartAutoPresetSync();
             };
         }
 
@@ -1019,7 +1024,7 @@ namespace PlayLink
         {
             if (lblPresetCloud == null) return;
             string last = Settings.LastPreset;
-            lblPresetCloud.Text = "内置 " + Presets.BuiltinPresetCount + " 个游戏 · 云端 " + Presets.CloudPresetCount() + " 个（同名覆盖、新预设追加）"
+            lblPresetCloud.Text = "内置 " + Presets.BuiltinPresetCount + " 个游戏 · 云端 " + Presets.CloudPresetCount() + " 个（同名覆盖、新预设追加 · 预设源：GitHub）"
                 + (last.Length > 0 ? " · 最近使用：" + last : "");
         }
 
@@ -1158,7 +1163,7 @@ namespace PlayLink
                 TextBox tb = new TextBox();
                 tb.Multiline = true; tb.BorderStyle = BorderStyle.FixedSingle;
                 tb.Location = new Point(16, 54); tb.Size = new Size(508, 46);
-                tb.Text = "https://";
+                tb.Text = PresetCloud.DefaultUrl;
                 Button ok = new Button(); ok.Text = "确定"; ok.DialogResult = DialogResult.OK;
                 ok.Location = new Point(346, 108); ok.Size = new Size(84, 28);
                 Button cancel = new Button(); cancel.Text = "取消"; cancel.DialogResult = DialogResult.Cancel;
@@ -1488,7 +1493,7 @@ namespace PlayLink
             btnCheckUpdate = MkBtn("检查更新", Dark(CAccent2, 0.22), CAccent2);
             btnCheckUpdate.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
             btnCheckUpdate.Click += delegate { CheckForUpdatesUi(); };
-            lblUpdateStatus = MkLabel("应用更新：当前版本 v" + AppInfo.Version + "（配置更新清单地址后可一键下载并重启更新）", 8.5f, FontStyle.Regular, CMuted);
+            lblUpdateStatus = MkLabel("应用更新：当前版本 v" + AppInfo.Version + "（启动时自动检测 GitHub 更新并询问是否更新）", 8.5f, FontStyle.Regular, CMuted);
             lblUpdateStatus.AutoEllipsis = true; lblUpdateStatus.AutoSize = false;
 
             Label lb2 = MkLabel("配置导入 / 导出 / 诊断包", 9.5f, FontStyle.Bold, CAccent);
@@ -1620,6 +1625,125 @@ namespace PlayLink
             th.Start();
         }
 
+        void BeginDownloadUpdate(UpdateInfo info)
+        {
+            if (btnCheckUpdate != null) { btnCheckUpdate.Enabled = false; btnCheckUpdate.Text = "下载中…"; }
+            if (lblUpdateStatus != null) { lblUpdateStatus.Text = "正在下载 v" + info.Version + "…"; lblUpdateStatus.ForeColor = CWarn; }
+            AppendLog(txtHostLog, "[更新] 开始下载 v" + info.Version + "：" + info.Url);
+            Thread dl = new Thread(delegate ()
+            {
+                string path, derr;
+                bool ok = Updater.Download(info, out path, out derr);
+                UiInvoke(delegate
+                {
+                    if (!ok)
+                    {
+                        if (btnCheckUpdate != null) { btnCheckUpdate.Enabled = true; btnCheckUpdate.Text = "检查更新"; }
+                        if (lblUpdateStatus != null) { lblUpdateStatus.Text = "下载更新失败：" + (derr ?? "未知错误"); lblUpdateStatus.ForeColor = CBad; }
+                        AppendLog(txtHostLog, "[更新] 下载失败：" + (derr ?? "未知错误"));
+                        return;
+                    }
+                    if (!string.IsNullOrEmpty(info.Sha256)) AppendLog(txtHostLog, "[更新] 更新包 SHA-256 校验通过");
+                    string rerr;
+                    if (!Updater.LaunchReplace(path, out rerr))
+                    {
+                        if (btnCheckUpdate != null) { btnCheckUpdate.Enabled = true; btnCheckUpdate.Text = "检查更新"; }
+                        if (lblUpdateStatus != null) { lblUpdateStatus.Text = "启动更新失败：" + (rerr ?? "未知错误"); lblUpdateStatus.ForeColor = CBad; }
+                        AppendLog(txtHostLog, "[更新] 启动替换失败：" + (rerr ?? "未知错误"));
+                        return;
+                    }
+                    if (lblUpdateStatus != null) { lblUpdateStatus.Text = "下载完成，正在重启并应用 v" + info.Version + "…"; lblUpdateStatus.ForeColor = CGood; }
+                    AppendLog(txtHostLog, "[更新] 下载完成，正在重启应用新版本 v" + info.Version);
+                    MessageBox.Show("更新包已下载并校验通过。点击「确定」后软件将自动关闭、替换为新版本并重启。", "PlayLink 应用更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Close();
+                });
+            });
+            dl.IsBackground = true;
+            dl.Start();
+        }
+
+        void PromptAndMaybeDownloadUpdate(UpdateInfo info, bool auto)
+        {
+            if (lblUpdateStatus != null)
+            {
+                lblUpdateStatus.Text = (auto ? "自动检测到新版本 v" : "发现新版本 v") + info.Version + "（当前 v" + AppInfo.Version + "）";
+                lblUpdateStatus.ForeColor = CWarn;
+            }
+            AppendLog(txtHostLog, "[更新] " + (auto ? "自动检测到新版本 v" : "发现新版本 v") + info.Version + "（当前 v" + AppInfo.Version + "）");
+            string msg = (auto ? "自动检测到 PlayLink 新版本 v" : "发现新版本 v") + info.Version + "（当前 v" + AppInfo.Version + "）";
+            if (!string.IsNullOrEmpty(info.Notes)) msg += "\r\n\r\n更新说明：\r\n" + info.Notes;
+            msg += "\r\n\r\n是否立即下载并自动重启更新？\r\n（选择「否」将继续使用当前版本）";
+            if (MessageBox.Show(msg, "PlayLink 应用更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            {
+                AppendLog(txtHostLog, "[更新] 已跳过 v" + info.Version + "，继续使用当前版本");
+                return;
+            }
+            BeginDownloadUpdate(info);
+        }
+
+        void StartAutoUpdateCheck()
+        {
+            if (autoUpdateChecked) return;
+            autoUpdateChecked = true;
+            Thread th = new Thread(delegate ()
+            {
+                Thread.Sleep(1500);
+                string err;
+                UpdateInfo info = Updater.Check(Updater.ResolveUrl(), out err);
+                UiInvoke(delegate
+                {
+                    if (info == null)
+                    {
+                        AppendLog(txtHostLog, "[更新] 自动检查更新失败（不影响使用）：" + (err ?? "网络不可用"));
+                        return;
+                    }
+                    if (!info.HasUpdate)
+                    {
+                        if (lblUpdateStatus != null)
+                        {
+                            lblUpdateStatus.Text = "当前已是最新版本 v" + AppInfo.Version + "（启动自动检测：" + DateTime.Now.ToString("HH:mm") + "）";
+                            lblUpdateStatus.ForeColor = CGood;
+                        }
+                        AppendLog(txtHostLog, "[更新] 启动自动检查：当前已是最新版本 v" + AppInfo.Version);
+                        return;
+                    }
+                    PromptAndMaybeDownloadUpdate(info, true);
+                });
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        void StartAutoPresetSync()
+        {
+            if (autoPresetSynced) return;
+            autoPresetSynced = true;
+            Thread th = new Thread(delegate ()
+            {
+                Thread.Sleep(1200);
+                string url = PresetCloud.ResolveUrl(null);
+                if (string.IsNullOrEmpty(url)) return;
+                string err;
+                int n = PresetCloud.Update(url, out err);
+                UiInvoke(delegate
+                {
+                    if (n <= 0)
+                    {
+                        AppendLog(txtHostLog, "[预设] 启动自动同步失败（使用内置/上次缓存）：" + (err ?? "网络不可用"));
+                        return;
+                    }
+                    string curName = (cmbPreset != null && cmbPreset.SelectedIndex >= 0) ? cmbPreset.SelectedItem.ToString() : "";
+                    Presets.ReloadCloud();
+                    RefreshPresetCombo(curName);
+                    RefreshPresetTable();
+                    RefreshCloudLabel();
+                    AppendLog(txtHostLog, "[预设] 已自动从 GitHub 同步 " + n + " 条预设");
+                });
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
         void CheckForUpdatesUi()
         {
             if (btnCheckUpdate == null || !btnCheckUpdate.Enabled) return;
@@ -1656,44 +1780,7 @@ namespace PlayLink
                         AppendLog(txtHostLog, "[更新] 当前已是最新版本 v" + AppInfo.Version);
                         return;
                     }
-                    lblUpdateStatus.Text = "发现新版本 v" + info.Version + "（当前 v" + AppInfo.Version + "）";
-                    lblUpdateStatus.ForeColor = CWarn;
-                    string msg = "发现新版本 v" + info.Version + "（当前 v" + AppInfo.Version + "）";
-                    if (!string.IsNullOrEmpty(info.Notes)) msg += "\r\n\r\n更新说明：\r\n" + info.Notes;
-                    msg += "\r\n\r\n是否立即下载并自动重启更新？";
-                    if (MessageBox.Show(msg, "PlayLink 应用更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                    btnCheckUpdate.Enabled = false; btnCheckUpdate.Text = "下载中…";
-                    lblUpdateStatus.Text = "正在下载 v" + info.Version + "…";
-                    Thread dl = new Thread(delegate ()
-                    {
-                        string path, derr;
-                        bool ok = Updater.Download(info, out path, out derr);
-                        UiInvoke(delegate
-                        {
-                            if (!ok)
-                            {
-                                btnCheckUpdate.Enabled = true; btnCheckUpdate.Text = "检查更新";
-                                lblUpdateStatus.Text = "下载更新失败：" + (derr ?? "未知错误"); lblUpdateStatus.ForeColor = CBad;
-                                AppendLog(txtHostLog, "[更新] 下载失败：" + (derr ?? "未知错误"));
-                                return;
-                            }
-                            if (!string.IsNullOrEmpty(info.Sha256)) AppendLog(txtHostLog, "[更新] 更新包 SHA-256 校验通过");
-                            string rerr;
-                            if (!Updater.LaunchReplace(path, out rerr))
-                            {
-                                btnCheckUpdate.Enabled = true; btnCheckUpdate.Text = "检查更新";
-                                lblUpdateStatus.Text = "启动更新失败：" + (rerr ?? "未知错误"); lblUpdateStatus.ForeColor = CBad;
-                                AppendLog(txtHostLog, "[更新] 启动替换失败：" + (rerr ?? "未知错误"));
-                                return;
-                            }
-                            lblUpdateStatus.Text = "下载完成，正在重启并应用 v" + info.Version + "…"; lblUpdateStatus.ForeColor = CGood;
-                            AppendLog(txtHostLog, "[更新] 下载完成，正在重启应用新版本 v" + info.Version);
-                            MessageBox.Show("更新包已下载并校验通过。点击「确定」后软件将自动关闭、替换为新版本并重启。", "PlayLink 应用更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                            Close();
-                        });
-                    });
-                    dl.IsBackground = true;
-                    dl.Start();
+                    PromptAndMaybeDownloadUpdate(info, false);
                 });
             });
             th.IsBackground = true;

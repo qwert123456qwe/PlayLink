@@ -1,0 +1,4 @@
+version=1.8.0
+url=https://github.com/qwert123456qwe/PlayLink/releases/download/v1.8.0/PlayLink.exe
+sha256=d8f4d5621990f57769d28fc7a49b927aa6570913920873624d36b091e60da6e6
+notes=1. 预设链接指向 GitHub，启动自动同步云端预设\n2. 启动自动检测新版本并提示是否立即更新\n3. 修复与优化：更新弹窗与下载校验流程

@@ -1,4 +1,4 @@
-# PlayLink 联机工具（单文件 exe） v1.7.0
+# PlayLink 联机工具（单文件 exe） v1.8.0
 
 把附件里的 `Online Link`（网页 + Node 脚本、只支持 TCP 端口隧道）改造成一个**面向大多数局域网/直连联机游戏**的 Windows 单文件联机工具：
 
@@ -11,6 +11,9 @@
   - **UPnP / NAT-PMP 自动端口映射**：启动后在后台向路由器申请 UDP 端口映射（先 NAT-PMP 快速协议，再 UPnP IGD），成功后把公网映射地址加入候选，提高严格 NAT 下的直连成功率；路由器不支持则自动跳过。
   - **连接质量面板**：房主页 / 加入页状态栏每秒刷新「延迟 xx ms · 丢包 x%」（直连与 Epic 通道按 ACK/重传实时统计，中继显示心跳 RTT）。
 - **稳定性与延迟再优化（v1.5.1）**：系统定时器精度提升到 1ms、可靠 UDP 通道自适应 RTO（SRTT + 4×RTTVAR）与随 RTT 变化的快速重传阈值、重传检查 4ms 粒度、中继断线期间不再堆积陈旧心跳、可靠帧队列带背压。详见下文「稳定性与延迟优化 v1.5.1」。
+- **GitHub 云端预设 + 启动自动更新（v1.8.0）**：
+  - **预设链接到 GitHub**：默认云端预设地址指向仓库 `main` 分支的 `presets_cloud.txt`（GitHub raw，失败自动尝试 jsDelivr 镜像），启动时后台自动同步 47 条预设到本地并合并（也可在预设页手动点「从云端更新预设」）；自定义地址仍可通过 `%APPDATA%\PlayLink\presets_url.txt` 或环境变量 `PLAYLINK_PRESETS_URL` 覆盖。
+  - **启动自动检测软件更新并询问**：启动约 1.5 秒后后台读取仓库 `update.txt` 更新清单；发现新版本会弹窗显示版本号、更新说明并询问「是否立即下载并自动重启更新？」，选择「否」继续用当前版本；下载校验 SHA-256 后自动替换并重启（默认更新地址 https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/update.txt ，失败自动尝试 jsDelivr 镜像）。
 - **四项扩展落地（v1.7.0）**：
   - **广播大厅兼容增强（二层以太网桥接方向）**：虚拟网卡把任意子网定向广播（`x.x.x.255`）与组播都纳入泛洪，并在转发前将定向广播归一化为 `255.255.255.255`、增量修正 IP/UDP/TCP 校验和，让只靠局域网广播搜房的游戏也能跨虚拟局域网互发现（仍基于 Wintun 三层网卡，无需额外 TAP 驱动）。
   - **IPv6 直连优先**：`UdpHub` 新增 IPv6 双栈套接字，候选列表把本机全局 IPv6 地址排在 IPv4/STUN 之前；双方都有公网 IPv6 时直接互通，无需 NAT 打洞。
@@ -282,7 +285,22 @@ PlayLink.exe --cli join --code ABC123 --eos-config eos_config.txt
 - **UDP 稳健性**：`UdpHub` 关闭 Windows 的 `SIO_UDP_CONNRESET`，对端未开端口时的 ICMP 不可达不再导致 `ReceiveFrom` 抛异常空转；探测本机候选地址时排除本工具的虚拟网卡（`PlayLink*`），避免把 `10.77.0.x` 当公网候选广播给对端。
 - 版本号迭代到 **v1.4.3**（小改动递增末位）。
 
-## 四项扩展实现 v1.7.0（本轮）
+## GitHub 预设与自动更新 v1.8.0（本轮）
+
+1. **预设链接指向 GitHub（`PresetCloud.cs`、网页预设文件）**
+   - `PresetCloud.DefaultUrl = https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/presets_cloud.txt`，仓库根目录新增 `presets_cloud.txt`（47 条预设，格式 `名称|端口|提示|虚拟网卡0/1|进程名|窗口标题关键字`）。
+   - `ResolveUrl` 依次优先：显式传入 > 环境变量 `PLAYLINK_PRESETS_URL` > 本地 `presets_url.txt` > 默认 GitHub 地址；`Update` 在默认 GitHub raw 下载失败时自动改用 jsDelivr 镜像，成功后写入本地缓存与预设源地址。
+   - 软件启动后约 1.2 秒在后台自动从 GitHub 同步预设（不弹窗，日志记录「[预设] 已自动从 GitHub 同步 N 条预设」）；预设页按钮无需再输入 URL 即可直接更新；预设页状态文字标明「预设源：GitHub」。
+
+2. **启动自动检测更新并提示是否更新（`Updater.cs`、`Ui.cs`）**
+   - `Updater.DefaultUrl = https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/update.txt`，`ResolveUrl` 未配置自定义地址时默认使用该 GitHub 清单；拉取默认地址失败自动尝试 jsDelivr 镜像。
+   - 新增 `StartAutoUpdateCheck()`：启动 1.5 秒后后台检查 GitHub 更新清单；发现新版本弹窗显示版本号、更新说明，并询问「是否立即下载并自动重启更新？（选择「否」将继续使用当前版本）」。选择「是」进入下载 → 校验 SHA-256 → 延迟替换并重启流程；已是最新或检查失败只写日志/状态，不打扰使用。
+   - 高级设置页的「检查更新」按钮与启动自动检测共用 `PromptAndMaybeDownloadUpdate` / `BeginDownloadUpdate` 逻辑；状态标签初始文案提示会启动自动检测。
+   - 仓库根目录新增 `update.txt` 更新清单，随每次发布更新 `version`、`url`、`sha256`、`notes`。
+
+- 版本号迭代到 **v1.8.0**（`Util.cs` / `Program.cs` 程序集属性 1.8.0.0 / 1.8.0、界面标题与顶栏徽标同步）。
+
+## 四项扩展实现 v1.7.0（上一轮）
 
 按上一轮列出的后续方向，四项扩展已全部实现并回归通过：
 
@@ -475,6 +493,13 @@ PlayLink.exe --cli join --code ABC123 --eos-config eos_config.txt
 - 自动更新实测：本机 HTTP 清单 `version=1.8.0` → `hasUpdate=True`、更新说明多行解析正确、下载 exe 并通过 SHA-256 校验（20,600,320 字节）；清单 `version=1.7.0` → `hasUpdate=False`。未在当前安装上执行真实替换重启，以免覆盖测试产物。
 - GUI 实测：启动 5 秒无闪退（内存约 71 MB），截图检查加入页（常用房间下拉/收藏/删除/联机 ID 日志）、高级设置页（检查更新与状态、诊断区）、房主页（白名单输入框与提示）均完整显示；已修复白名单提示文字超出右边界被裁切的问题（改为自适应宽度 + 自动省略）。
 
+## v1.8.0 测试结果（本机实测）
+
+- 编译：`build.bat` 编译成功，单文件 `PlayLink.exe` 20,603,904 字节，文件版本 1.8.0.0。
+- 预设 GitHub 云端：`presets_cloud.txt` 共 47 条游戏预设（与内置一致，可直接在 GitHub 编辑扩展）；`PresetCloud.Update` 本地 HTTP 模拟下载并解析成功 `n=47`，合并后 `Presets.All=48`（含「自定义」），`presets_url.txt` 自动记录来源。
+- 启动自动更新弹窗：本机 HTTP 模拟清单 `version=1.9.0`，启动约 1.5 秒后自动弹出「PlayLink 应用更新」提示框，UI 自动化读取到完整文案「自动检测到 PlayLink 新版本 v1.9.0（当前 v1.8.0）……更新说明……是否立即下载并自动重启更新？（选择「否」将继续使用当前版本）」；选择「否」后程序保持运行。`Updater.Check` 对 1.9.0 清单返回 `hasUpdate=True`、多行说明解析正确；当前版本 1.8.0 清单返回 `hasUpdate=False`。
+- 回归：`e2e.ps1 -Mode direct` PASS；启动 5 秒 GUI 正常（内存约 72 MB，无 `playlink_error.log` 异常）。
+
 ## 已知限制（重要）
 
 - **Epic 网络需要你自己的 EOS 配置**：Epic 不为第三方工具提供公共凭据，必须按上面步骤注册一个免费 EOS 应用；不配置时一切照旧（打洞 / 中继）。已用真实 EOS 凭据验证登录链路和「握手失败自动退回中继」；**两台不同设备/不同 Epic 账号之间的 EOS P2P 数据通道未能在同一台电脑上做端到端实测**（同一台电脑设备 ID 相同、EOS 用户 ID 相同，EOS 不允许自己连自己）。如遇登录失败，界面会直接显示 EOS 返回码与中文原因。
@@ -488,10 +513,10 @@ PlayLink.exe --cli join --code ABC123 --eos-config eos_config.txt
 - **UPnP / NAT-PMP 取决于路由器**：部分路由器关闭了 UPnP 或运营商光猫不支持，自动映射会失败并自动跳过，继续使用 STUN / 打洞 / 中继；个别路由器 SOAP/HTTP 实现不规范也可能失败（不影响联机）。
 - **连接质量为客户端估算**：直连 / Epic 通道的丢包率由重传率估算、RTT 为可靠消息平滑往返时间；中继 RTT 来自每 2 秒一次心跳，中继不统计丢包率（界面只显示延迟）。
 - **局域网发现需要同一网段**：房主与朋友需在同一 WiFi / 局域网且未被系统防火墙拦截 UDP 47899（首次运行如弹防火墙提示请允许专用网络）；不同网段或开启 AP 隔离不可用，此时直接输入房间码联网即可。
-- **预设云更新地址需自行提供**：程序不内置公共预设源；可在界面输入任意可访问的 HTTP(S) 纯文本地址，或设置环境变量 `PLAYLINK_PRESETS_URL` / 命令行传入 URL；云端预设仅作为端口与提示数据的文本，非法行会被过滤，同名覆盖内置预设，新名称追加。
+- **预设云更新地址默认指向 GitHub**：v1.8.0 起默认预设源为 `https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/presets_cloud.txt`（失败自动尝试 jsDelivr 镜像）；如需改用自建源，可编辑 `%APPDATA%\PlayLink\presets_url.txt` 或设置环境变量 `PLAYLINK_PRESETS_URL`；云端预设仅作为端口与提示数据的文本，非法行会被过滤，同名覆盖内置预设，新名称追加。
 - **Epic 网络 / 虚拟网卡跨设备实测限制**见上两条。
 - **Windows 防火墙**：首次使用如弹窗请选「允许专用网络访问」，否则 P2P 直连可能被拦（中继不受影响）。
 - **网络协议支持**：端口转发 / 打洞 / 中继仍以 IPv4 为主；v1.7.0 起虚拟网卡与 UDP 直连层增加了 **IPv6 双栈候选优先**，双方都有全局 IPv6 时优先尝试 IPv6 直连，否则自动回退 IPv4 直连/打洞/中继。虚拟局域网内部的虚拟 IP 仍为 IPv4（`10.77.0.0/24`）。
 - **二层以太网桥接范围**：当前用 Wintun 三层网卡实现的是 IP 广播/组播泛洪 + 定向广播归一化为 `255.255.255.255` 的「广播大厅兼容增强」，未引入 TAP 驱动做原始以太网帧桥接；极少数完全绕过 IP 层、依赖原始以太网帧或自定义发现协议的游戏可能仍需直接用虚拟 IP 连接。
-- **应用内自动更新需要更新清单地址**：程序不内置官方更新服务器，需自行托管清单文件并填写 URL（或设置环境变量 `PLAYLINK_UPDATE_URL`）；下载文件必须大于 1MB 且为有效 MZ 可执行文件，配置了 `sha256` 时还会严格校验。更新会用批处理替换当前 exe，若程序安装在需要管理员权限的目录（如 `Program Files`），请以管理员身份运行后再更新。
+- **应用内自动更新默认读取 GitHub 清单**：默认更新地址为 `https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/update.txt`（失败自动尝试 jsDelivr 镜像）；仍可用环境变量 `PLAYLINK_UPDATE_URL` 或 `%APPDATA%\PlayLink\update_url.txt` 覆盖。下载文件必须大于 1MB 且为有效 MZ 可执行文件，配置了 `sha256` 时还会严格校验。更新会用批处理替换当前 exe，若程序安装在需要管理员权限的目录（如 `Program Files`），请以管理员身份运行后再更新。
 - **白名单 ID 不是强身份认证**：联机 ID 保存在本机配置文件且随信令发送，可被他人抄写后冒用；白名单用于防朋友误入/陌生人随手加入，不替代房间密码，重要场合建议同时设置房间密码。

@@ -11,6 +11,9 @@ namespace PlayLink
     /// 更新地址保存在 %APPDATA%\PlayLink\presets_url.txt（也可由界面输入或 --update-presets 参数指定）。</summary>
     public static class PresetCloud
     {
+        /// <summary>默认云端预设地址（GitHub 仓库中的 presets_cloud.txt）。</summary>
+        public const string DefaultUrl = "https://raw.githubusercontent.com/qwert123456qwe/PlayLink/main/presets_cloud.txt";
+        public const string FallbackUrl = "https://cdn.jsdelivr.net/gh/qwert123456qwe/PlayLink@main/presets_cloud.txt";
         public static string UrlFile { get { return Path.Combine(EosConfig.ConfigDir, "presets_url.txt"); } }
         public static string CacheFile { get { return Path.Combine(EosConfig.ConfigDir, "presets_cloud.txt"); } }
 
@@ -31,7 +34,7 @@ namespace PlayLink
                 }
             }
             catch { }
-            return null;
+            return DefaultUrl;
         }
 
         public static void SaveUrl(string url)
@@ -110,6 +113,11 @@ namespace PlayLink
             err = null;
             if (string.IsNullOrEmpty(url)) { err = "未配置预设更新地址"; return 0; }
             string text = Download(url, out err);
+            if (text == null && string.Equals(url, DefaultUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                text = Download(FallbackUrl, out err);
+                if (text != null) url = FallbackUrl;
+            }
             if (text == null) return 0;
             List<Preset> list = ParseText(text);
             if (list.Count == 0) { err = "下载内容中没有合法的预设行（格式：名称|端口|提示|虚拟网卡|进程名|窗口关键字）"; return 0; }
