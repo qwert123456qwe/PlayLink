@@ -37,6 +37,7 @@ namespace PlayLink
         StreamManager streams;
         readonly object stateLock = new object();
         bool localConfirmed, peerDirect, decided;
+        bool useEosOnFallback;
         int lastDirectNotify;
         IPEndPoint confirmedEp;
         volatile bool stopped;
@@ -100,7 +101,15 @@ namespace PlayLink
                 : "端到端加密已启用（AES-256-CBC + HMAC-SHA256，密钥由房间码与会话随机数派生）");
 
             bool bothEos = localEosId.Length > 0 && peerEosId.Length > 0 && EosRuntime.Instance.IsReady;
-            if (bothEos)
+            if (bothEos && !relayOnly)
+            {
+                // 延迟优先：双方即使已登录 Epic，也先尝试点对点 UDP 直连（通常比经过 Epic 中转更低延迟）；
+                // 2.5 秒内没打通再自动改用 Epic 网络，Epic 再失败降级中继。
+                lock (stateLock) { useEosOnFallback = true; }
+                hub.StartPunch(tag, peerCands, OnPunchConfirmed, 6000, OnPunchFail);
+                Log("双方都已登录 Epic 网络，先尝试 UDP P2P 直连（延迟更低；超时自动改用 Epic 网络）...");
+            }
+            else if (bothEos)
             {
                 EosPeerChannel ec = new EosPeerChannel(EosRuntime.Instance, peerEosId, crypto);
                 lock (stateLock)
@@ -134,7 +143,7 @@ namespace PlayLink
         {
             bool dec = false;
             lock (stateLock) { dec = decided; }
-            if (!dec) Log("打洞超时，将使用服务器中继");
+            if (!dec) Log(useEosOnFallback ? "UDP 直连超时，将改用 Epic 网络" : "打洞超时，将使用服务器中继");
         }
 
         void SendDirectNotify()
@@ -204,6 +213,17 @@ namespace PlayLink
                 Transport = "direct";
                 Log("P2P 直连已建立（点对点 UDP，不经过服务器；断线自动降级中继）");
             }
+            else if (useEosOnFallback)
+            {
+                EosPeerChannel ec = new EosPeerChannel(EosRuntime.Instance, peerEosId, crypto);
+                eosCh = ec;
+                // Epic 通道同样保留中继热备：Epic 断线/超时后自动降级服务器中继
+                failCh = new FailoverChannel(ec, relayCh);
+                failCh.OnSwitched += OnFailoverSwitched;
+                ch = failCh;
+                Transport = "eos";
+                Log("UDP 直连未能在限定时间内打通，改用 Epic 网络（延迟可能略高，断线自动降级中继）");
+            }
             else
             {
                 ch = relayCh;
@@ -255,7 +275,7 @@ namespace PlayLink
 
         void ControlLoop()
         {
-            int deadline = Util.Now() + 6500;
+            int deadline = Util.Now() + (useEosOnFallback ? 2500 : 6500);
             while (!stopped)
             {
                 bool dec;
