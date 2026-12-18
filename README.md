@@ -1,5 +1,4 @@
-# PlayLink 联机工具 v1.8.0
-
+# PlayLink 联机工具
 **面向大多数局域网/直连联机游戏**的联机工具：
 
 - **`PlayLink.exe`**（内置 EOS 运行库，约 20 MB）：不需要安装 Node.js、不需要 `npm install`、不需要浏览器；依赖系统自带的 .NET Framework 4.x。
