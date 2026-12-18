@@ -74,7 +74,7 @@
 5. 拼成一行：`ProductId|SandboxId|DeploymentId|ClientId|ClientSecret`，粘贴到 PlayLink 的「Epic 网络」页 → 点「**保存并登录**」。状态变成「已登录 Epic 网络」即成功。
 6. 点「复制配置串」发给朋友，对方粘贴保存一次（双方必须用同一串配置）。
 
-## 工作机制简要说明
+## 工作机制
 
 - 房主与朋友通过 6 位房间码配对，信令与备用中继走公共 MQTT 服务器。
 - 连接优先尝试 UDP 打洞 / IPv6 / Epic 网络 P2P 直连，失败或中途断开自动切换到服务器中继。
