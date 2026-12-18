@@ -138,6 +138,7 @@ namespace PlayLink
         public event Action OnStateChanged;
 
         readonly ManualResetEvent readyEvt = new ManualResetEvent(false);
+        readonly AutoResetEvent wakeEvt = new AutoResetEvent(false); // 发包/连接请求到来时立刻唤醒 SDK 线程，消除轮询等待
         readonly object lifeLock = new object();
         Thread worker;
         volatile bool stopRequested;
@@ -519,8 +520,12 @@ namespace PlayLink
                     {
                         try { Log("[Epic] SDK 线程异常: " + ex.Message); } catch { }
                     }
-                    // 就绪后：有收发包时 1ms 立即再轮询（把收/发延迟从最多 8ms 压到 ~1ms），空闲时 4ms 省 CPU
-                    if (step == 4) Thread.Sleep(busy || !sendQueue.IsEmpty ? 1 : 4);
+                    // 就绪后：有收发包时 1ms 立即再轮询；空闲时等待唤醒信号（最多 2ms），发送/连接请求到来零等待
+                    if (step == 4)
+                    {
+                        int waitMs = (busy || !sendQueue.IsEmpty) ? 1 : 2;
+                        try { wakeEvt.WaitOne(waitMs); } catch { Thread.Sleep(waitMs); }
+                    }
                     else Thread.Sleep(8);
                 }
             }
@@ -556,8 +561,8 @@ namespace PlayLink
         // ---- 回调（只记录结果 / 入队，不直接调用任何 EOS 函数，防止与 Tick 并发）----
         void OnCreateDeviceId(IntPtr data)
         {
-            try { cbResult = Marshal.ReadInt32(data, 0); }
-            catch { }
+            try { cbResult = Marshal.ReadInt32(data, 0); } catch { }
+            try { wakeEvt.Set(); } catch { }
         }
 
         void OnConnectLogin(IntPtr data)
@@ -570,6 +575,7 @@ namespace PlayLink
                 cbResult = res;
             }
             catch { }
+            try { wakeEvt.Set(); } catch { }
         }
 
         void OnIncomingConnectionRequest(IntPtr data)
@@ -578,7 +584,7 @@ namespace PlayLink
             {
                 // OnIncomingConnectionRequestInfo: ClientData(0), LocalUserId(8), RemoteUserId(16), SocketId(24)
                 IntPtr remote = Marshal.ReadIntPtr(data, 16);
-                if (remote != IntPtr.Zero) acceptQueue.Enqueue(remote);
+                if (remote != IntPtr.Zero) { acceptQueue.Enqueue(remote); try { wakeEvt.Set(); } catch { } }
             }
             catch { }
         }
@@ -753,6 +759,7 @@ namespace PlayLink
             it.Puid = remotePuid;
             it.Data = (byte[])data.Clone();
             sendQueue.Enqueue(it);
+            try { wakeEvt.Set(); } catch { }
             return true;
         }
 
