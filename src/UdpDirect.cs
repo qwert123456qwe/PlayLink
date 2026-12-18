@@ -760,7 +760,7 @@ namespace PlayLink
             if (closed || frame == null) return;
             // 虚拟网卡 IP 包走不可靠快速路径：不排队、不占窗口、不重传，丢包交给 TCP/游戏协议自行恢复，
             // 避免一个包丢失导致后续所有包被队头阻塞（可靠通道仍用于 OPEN/DATA/PORTS 等控制帧）。
-            if (frame.Length > 0 && frame[0] == Frame.IPPKT) { SendUnreliable(frame); return; }
+            if (frame.Length > 0 && (frame[0] == Frame.IPPKT || frame[0] == Frame.UDP)) { SendUnreliable(frame); return; }
             try { outQueue.Add(frame); } catch { }
         }
 
