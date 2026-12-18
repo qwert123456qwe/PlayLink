@@ -36,59 +36,60 @@
 - 软件每 2 秒自动扫描运行中的游戏并匹配预设，同时读取游戏实际监听的端口：与预设一致保持不变，不一致自动改为实际端口；未收录的游戏自动切到「自定义」并填好端口。
 - 按预设自动勾选/取消「启用虚拟网卡」（房主页和加入页同步），也可点「检测游戏」立即检测，或取消勾选「自动监听运行中的游戏」关闭后台监听。
 - 游戏需进入主菜单并开始联机后才能识别和校正端口；识别不到时可手动选择预设。
+
 多人一起玩：房主只需建一次房间，多个朋友各自输入同一个房间码加入即可。
 
 ## 预设游戏清单（47 个）
 
 | # | 游戏 | 默认端口 |
 |---|------|----------|
-| 1 | Minecraft Java 版 | $(Minecraft Java 版 tcp:25565 朋友：多人游戏 → 直接连接 → 输入 127.0.0.1:25565 0 javaw,java minecraft[1].Trim()) |
-| 2 | Minecraft 基岩版 | $(Minecraft 基岩版 udp:19132 朋友：服务器列表 → 添加服务器 → 127.0.0.1:19132 0 Minecraft.Windows [1].Trim()) |
-| 3 | 泰拉瑞亚 Terraria | $(泰拉瑞亚 Terraria tcp:7777 朋友：多人模式 → 通过 IP 加入 → 127.0.0.1:7777 0 Terraria [1].Trim()) |
-| 4 | 星露谷物语 Stardew Valley | $(星露谷物语 Stardew Valley udp:24642 朋友：合作 → 加入局域网游戏（或输入 IP 127.0.0.1） 0 Stardew Valley [1].Trim()) |
-| 5 | 沙丘蟹行者 DuneCrawl | $(沙丘蟹行者 DuneCrawl udp:7777 需勾选虚拟网卡：游戏内 Esc → 在线 → 网络系统选「LAN Only」→ 开始在线游戏；朋友点「加入在线游戏」自动搜房 1 DuneCrawl [1].Trim()) |
-| 6 | 饥荒联机版 Don't Starve Together | $(饥荒联机版 Don't Starve Together udp:10888,udp:10998,udp:10999,udp:27016 朋友：浏览游戏 → 输入 127.0.0.1 加入 0 dontstarve_steam,dontstarve_steam_x64 [1].Trim()) |
-| 7 | 英灵神殿 Valheim | $(英灵神殿 Valheim udp:2456-2458 朋友：加入游戏 → 添加服务器 → 127.0.0.1:2457 0 valheim [1].Trim()) |
-| 8 | 幻兽帕鲁 Palworld | $(幻兽帕鲁 Palworld udp:8211 朋友：加入多人游戏 → 输入 127.0.0.1:8211 0 Palworld-Win64-Shipping,Palworld [1].Trim()) |
-| 9 | 木筏求生 Raft | $(木筏求生 Raft udp:27015-27016 朋友：多人游戏 → 加入 → 输入 127.0.0.1:27015 加入（房主在多人游戏里开房） 0 Raft [1].Trim()) |
-| 10 | 雾锁王国 Enshrouded | $(雾锁王国 Enshrouded udp:15636,udp:15637 朋友：加入 → 输入 127.0.0.1:15637 0 enshrouded [1].Trim()) |
-| 11 | 方舟：生存进化 ARK: Survival Evolved | $(方舟：生存进化 ARK: Survival Evolved udp:7777,udp:7778,udp:27015 朋友：加入游戏 → 服务器列表筛选或直连 127.0.0.1:7777 0 ShooterGame [1].Trim()) |
-| 12 | 方舟：生存飞升 ARK: Survival Ascended | $(方舟：生存飞升 ARK: Survival Ascended udp:7777,udp:27015 朋友：加入游戏 → 非专用会话搜索或直连 127.0.0.1:7777 0 ArkAscended [1].Trim()) |
-| 13 | 森林 The Forest | $(森林 The Forest udp:8766,udp:9700,udp:27015 朋友：加入游戏 → 输入 127.0.0.1 0 TheForest [1].Trim()) |
-| 14 | 森林之子 Sons of the Forest | $(森林之子 Sons of the Forest udp:8766,udp:27016,udp:9700 朋友：多人游戏 → 加入 → 输入 127.0.0.1:8766 0 SonsOfTheForest [1].Trim()) |
-| 15 | 七日杀 7 Days to Die | $(七日杀 7 Days to Die tcp:26900,udp:26900-26903 朋友：加入游戏 → 连接 127.0.0.1:26900（或服务器列表搜 127.0.0.1） 0 7DaysToDie [1].Trim()) |
-| 16 | 深岩银河 Deep Rock Galactic | $(深岩银河 Deep Rock Galactic udp:34197 朋友：服务器列表搜索 127.0.0.1 或直接加入 0 FSD-Win64-Shipping [1].Trim()) |
-| 17 | 致命公司 Lethal Company | $(致命公司 Lethal Company udp:24642 朋友：输入 127.0.0.1 加入 0 Lethal Company [1].Trim()) |
-| 18 | 僵尸毁灭工程 Project Zomboid | $(僵尸毁灭工程 Project Zomboid udp:16261-16262 朋友：加入服务器 → 127.0.0.1:16261 0 ProjectZomboid64,ProjectZomboid32 [1].Trim()) |
-| 19 | 夜族崛起 V Rising | $(夜族崛起 V Rising udp:9876,udp:9877 朋友：联机游戏 → 直接连接 → 输入 127.0.0.1:9876 0 VRising [1].Trim()) |
-| 20 | 地心护核者 Core Keeper | $(地心护核者 Core Keeper udp:27015,udp:27016 朋友：加入游戏 → 输入 127.0.0.1:27015（或局域网列表） 0 CoreKeeper [1].Trim()) |
-| 21 | 异星工厂 Factorio | $(异星工厂 Factorio udp:34197 朋友：多人游戏 → 加入地址 → 127.0.0.1:34197 0 factorio [1].Trim()) |
-| 22 | 幸福工厂 Satisfactory | $(幸福工厂 Satisfactory tcp:7777,udp:7777 朋友：加入游戏 → 输入 127.0.0.1:7777 0 FactoryGame-Win64-Shipping,Satisfactory-Win64-Shipping [1].Trim()) |
-| 23 | 雨中冒险2 Risk of Rain 2 | $(雨中冒险2 Risk of Rain 2 udp:7777,udp:27015 房主控制台输入 host 1；朋友 Ctrl+Alt+` 输入 connect 127.0.0.1:7777 0 Risk of Rain 2 [1].Trim()) |
-| 24 | 无主之地2 Borderlands 2 | $(无主之地2 Borderlands 2 tcp:7777,udp:7777,udp:14001 朋友：局域网游戏 → 搜索 127.0.0.1 加入 0 Borderlands2 [1].Trim()) |
-| 25 | 求生之路2 / 起源引擎游戏 | $(求生之路2 / 起源引擎游戏 udp:27015,tcp:27015 朋友：控制台 connect 127.0.0.1:27015 0 left4dead2 [1].Trim()) |
-| 26 | Garry's Mod | $(Garry's Mod udp:27015 朋友：控制台 connect 127.0.0.1:27015 0 hl2 garry[1].Trim()) |
-| 27 | 魔兽争霸3 Warcraft III（重制版/经典版） | $(魔兽争霸3 Warcraft III（重制版/经典版） tcp:6112-6119,udp:6112-6119 朋友：局域网游戏 → 刷新列表即可看到房主 0 Warcraft III,war3 [1].Trim()) |
-| 28 | 帝国时代2 决定版 Age of Empires II DE | $(帝国时代2 决定版 Age of Empires II DE tcp:8888,udp:9999 朋友：多人游戏 → 局域网 → 刷新/加入 127.0.0.1 0 AoE2DE_s [1].Trim()) |
-| 29 | 未转变者 Unturned | $(未转变者 Unturned udp:27015-27016 朋友：连接 → 地址填 127.0.0.1:27015 0 Unturned [1].Trim()) |
-| 30 | 腐蚀 Rust | $(腐蚀 Rust udp:28015 朋友：F1 控制台输入 connect 127.0.0.1:28015 0 RustClient [1].Trim()) |
-| 31 | 潜渊症 Barotrauma | $(潜渊症 Barotrauma udp:27015,udp:27016 朋友：加入 → 直连 127.0.0.1:27015 0 Barotrauma [1].Trim()) |
-| 32 | 星界边境 Starbound | $(星界边境 Starbound tcp:21025 朋友：多人游戏 → 通过 IP 加入 → 输入 127.0.0.1（端口填 21025） 0 starbound [1].Trim()) |
-| 33 | 武装突袭3 Arma 3 | $(武装突袭3 Arma 3 udp:2302-2306 朋友：多人游戏 → 直接连接 → 地址填 127.0.0.1 端口 2302 0 arma3_x64,arma3 [1].Trim()) |
-| 34 | DayZ | $(DayZ udp:2302-2305,udp:27016 朋友：启动器 → 直接连接 → 输入 127.0.0.1:2302 0 DayZ_x64,DayZ [1].Trim()) |
-| 35 | 流放者柯南 Conan Exiles | $(流放者柯南 Conan Exiles tcp:7777,udp:7777,udp:7778,udp:27015 朋友：服务器列表搜 127.0.0.1 或直连 127.0.0.1:7777 0 ConanSandbox,ConanSandbox-Win64-Shipping [1].Trim()) |
-| 36 | 杀戮空间2 Killing Floor 2 | $(杀戮空间2 Killing Floor 2 udp:7777,udp:20560,udp:27015 朋友：控制台输入 open 127.0.0.1:7777 0 KFGame [1].Trim()) |
-| 37 | FiveM（GTA5 联机平台） | $(FiveM（GTA5 联机平台） tcp:30120,udp:30120 朋友：F8 控制台输入 connect 127.0.0.1:30120 0 FiveM_GTAProcess,FiveM [1].Trim()) |
-| 38 | OpenTTD（运输大亨） | $(OpenTTD（运输大亨） tcp:3979,udp:3979 朋友：多人游戏 → 连接 → 地址填 127.0.0.1:3979 0 openttd [1].Trim()) |
-| 39 | 反恐精英1.6 / 半条命（GoldSrc 引擎） | $(反恐精英1.6 / 半条命（GoldSrc 引擎） udp:27015 朋友：控制台 connect 127.0.0.1:27015（或局域网列表刷新） 0 hl [1].Trim()) |
-| 40 | Among Us（太空狼人杀） | $(Among Us（太空狼人杀） udp:22023 需勾选虚拟网卡：游戏内选「局域网」创建房间，朋友刷新列表自动发现（默认端口 22023） 1 Among Us [1].Trim()) |
-| 41 | 太空工程师 Space Engineers | $(太空工程师 Space Engineers udp:27016 朋友：加入游戏 → 直连/局域网搜索 127.0.0.1:27016（房主开本地世界后允许联机） 0 SpaceEngineers [1].Trim()) |
-| 42 | SCP：秘密实验室 SCP: Secret Laboratory | $(SCP：秘密实验室 SCP: Secret Laboratory udp:7777 朋友：直连服务器 127.0.0.1:7777（房主用 Dedicated Server 或本地开服） 0 SCPSL [1].Trim()) |
-| 43 | Teeworlds（DDNet 等） | $(Teeworlds（DDNet 等） udp:8303 朋友：连接到 127.0.0.1:8303 0 teeworlds,DDNet [1].Trim()) |
-| 44 | Xonotic | $(Xonotic udp:26000 朋友：多人游戏 → 服务器地址填 127.0.0.1:26000 0 xonotic-x64,xonotic [1].Trim()) |
-| 45 | OpenRA（命令与征服/红警开源版） | $(OpenRA（命令与征服/红警开源版） tcp:1234,udp:1234 朋友：多人游戏 → 直接连接 → 127.0.0.1:1234 0 OpenRA [1].Trim()) |
-| 46 | tModLoader（泰拉瑞亚模组版） | $(tModLoader（泰拉瑞亚模组版） tcp:7777 朋友：多人模式 → 通过 IP 加入 → 127.0.0.1:7777 0 tModLoader,tModLoader64 [1].Trim()) |
-| 47 | Sven Co-op（半条命联机模组） | $(Sven Co-op（半条命联机模组） udp:27015 朋友：控制台 connect 127.0.0.1:27015 0 svencoop [1].Trim()) |
+| 1 | Minecraft Java 版 | `tcp:25565` |
+| 2 | Minecraft 基岩版 | `udp:19132` |
+| 3 | 泰拉瑞亚 Terraria | `tcp:7777` |
+| 4 | 星露谷物语 Stardew Valley | `udp:24642` |
+| 5 | 沙丘蟹行者 DuneCrawl | `udp:7777` |
+| 6 | 饥荒联机版 Don't Starve Together | `udp:10888,udp:10998,udp:10999,udp:27016` |
+| 7 | 英灵神殿 Valheim | `udp:2456-2458` |
+| 8 | 幻兽帕鲁 Palworld | `udp:8211` |
+| 9 | 木筏求生 Raft | `udp:27015-27016` |
+| 10 | 雾锁王国 Enshrouded | `udp:15636,udp:15637` |
+| 11 | 方舟：生存进化 ARK: Survival Evolved | `udp:7777,udp:7778,udp:27015` |
+| 12 | 方舟：生存飞升 ARK: Survival Ascended | `udp:7777,udp:27015` |
+| 13 | 森林 The Forest | `udp:8766,udp:9700,udp:27015` |
+| 14 | 森林之子 Sons of the Forest | `udp:8766,udp:27016,udp:9700` |
+| 15 | 七日杀 7 Days to Die | `tcp:26900,udp:26900-26903` |
+| 16 | 深岩银河 Deep Rock Galactic | `udp:34197` |
+| 17 | 致命公司 Lethal Company | `udp:24642` |
+| 18 | 僵尸毁灭工程 Project Zomboid | `udp:16261-16262` |
+| 19 | 夜族崛起 V Rising | `udp:9876,udp:9877` |
+| 20 | 地心护核者 Core Keeper | `udp:27015,udp:27016` |
+| 21 | 异星工厂 Factorio | `udp:34197` |
+| 22 | 幸福工厂 Satisfactory | `tcp:7777,udp:7777` |
+| 23 | 雨中冒险2 Risk of Rain 2 | `udp:7777,udp:27015` |
+| 24 | 无主之地2 Borderlands 2 | `tcp:7777,udp:7777,udp:14001` |
+| 25 | 求生之路2 / 起源引擎游戏 | `udp:27015,tcp:27015` |
+| 26 | Garry's Mod | `udp:27015` |
+| 27 | 魔兽争霸3 Warcraft III（重制版/经典版） | `tcp:6112-6119,udp:6112-6119` |
+| 28 | 帝国时代2 决定版 Age of Empires II DE | `tcp:8888,udp:9999` |
+| 29 | 未转变者 Unturned | `udp:27015-27016` |
+| 30 | 腐蚀 Rust | `udp:28015` |
+| 31 | 潜渊症 Barotrauma | `udp:27015,udp:27016` |
+| 32 | 星界边境 Starbound | `tcp:21025` |
+| 33 | 武装突袭3 Arma 3 | `udp:2302-2306` |
+| 34 | DayZ | `udp:2302-2305,udp:27016` |
+| 35 | 流放者柯南 Conan Exiles | `tcp:7777,udp:7777,udp:7778,udp:27015` |
+| 36 | 杀戮空间2 Killing Floor 2 | `udp:7777,udp:20560,udp:27015` |
+| 37 | FiveM（GTA5 联机平台） | `tcp:30120,udp:30120` |
+| 38 | OpenTTD（运输大亨） | `tcp:3979,udp:3979` |
+| 39 | 反恐精英1.6 / 半条命（GoldSrc 引擎） | `udp:27015` |
+| 40 | Among Us（太空狼人杀） | `udp:22023` |
+| 41 | 太空工程师 Space Engineers | `udp:27016` |
+| 42 | SCP：秘密实验室 SCP: Secret Laboratory | `udp:7777` |
+| 43 | Teeworlds（DDNet 等） | `udp:8303` |
+| 44 | Xonotic | `udp:26000` |
+| 45 | OpenRA（命令与征服/红警开源版） | `tcp:1234,udp:1234` |
+| 46 | tModLoader（泰拉瑞亚模组版） | `tcp:7777` |
+| 47 | Sven Co-op（半条命联机模组） | `udp:27015` |
 
 ## 端口配置格式
 
