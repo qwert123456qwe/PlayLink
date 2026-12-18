@@ -6,7 +6,7 @@ if not exist "%CSC%" set CSC=C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.e
 set RES=
 if exist "eos\EOSSDK-Win64-Shipping.dll" set RES=/resource:eos\EOSSDK-Win64-Shipping.dll,PlayLink.EOSSDK.dll
 if exist "wintun\wintun.dll" set RES=%RES% /resource:wintun\wintun.dll,PlayLink.wintun.dll
-"%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu %RES% /out:PlayLink.exe ^
+"%CSC%" /nologo /target:winexe /optimize+ /platform:anycpu %RES% /win32icon:assets\playlink.ico /out:PlayLink.exe ^
   /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
   src\*.cs
 if errorlevel 1 (
