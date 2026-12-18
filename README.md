@@ -73,7 +73,7 @@ PlayLink/
 ├─ PlayLink.exe          编译产物（单文件）
 ├─ build.bat             用系统自带 csc 重新编译（无需安装任何 SDK）
 ├─ src/
-│  ├─ Program.cs         入口：无参数=图形界面，--cli=命令行
+│  ├─ Program.cs         入口：图形界面与内部辅助模式
 │  ├─ Ui.cs              WinForms 深色界面（创建房间 / 加入房间 / 端口预设 / Epic 网络 / 高级设置 / 使用说明）
 │  ├─ Updater.cs         应用内自动更新：拉取更新清单、下载校验 SHA-256、延迟替换并重启
 │  ├─ EosRuntime.cs      Epic 网络登录与 P2P 收发（单 SDK 线程、平台常驻、配置解析）
@@ -453,7 +453,7 @@ PlayLink/
 
 - 编译：`build.bat` 编译成功，单文件 `PlayLink.exe` 20,600,320 字节，版本 1.7.0.0。
 - e2e 回归：`e2e.ps1 -Mode direct` PASS（TCP 8023/8023、UDP 18B/1400B、`transport=direct`）；`e2e.ps1 -Mode relay` PASS（TCP/UDP 全通过、`transport=relay`）。
-- IPv6 候选实测：房主与朋友日志的候选列表均出现本机全局 IPv6 地址并排在 STUN/IPv4 之前（如 `[240e:3b2:d013:36a0:...]:端口, 192.168.0.2:端口, 113.100.146.10:端口`）；`--cli --diagnose` 输出 IPv6 全局地址与网络建议。
+- IPv6 候选实测：房主与朋友日志的候选列表均出现本机全局 IPv6 地址并排在 STUN/IPv4 之前（如 `[240e:3b2:d013:36a0:...]:端口, 192.168.0.2:端口, 113.100.146.10:端口`）；内部诊断输出 IPv6 全局地址与网络建议。
 - 白名单实测：
   - 不匹配：房主 `--whitelist PLDEADBEEF`，朋友联机 ID `PL732BFE1A` → 房主日志「有朋友尝试加入但不在白名单中，已拒绝（对方联机 ID: PL732BFE1A）」，朋友界面显示白名单提示，guest 退出码 4。
   - 匹配：房主 `--whitelist PL732BFE1A` → 朋友成功连接（`[STATE] 3 已连接（P2P 直连） transport=direct`），TCP 回显 `wl-ok` 正常。
