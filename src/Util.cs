@@ -10,7 +10,7 @@ namespace PlayLink
     public static class AppInfo
     {
         public const string Name = "PlayLink";
-        public const string Version = "1.8.1";
+        public const string Version = "1.8.0";
         public const string Title = "PlayLink 联机工具";
     }
 
