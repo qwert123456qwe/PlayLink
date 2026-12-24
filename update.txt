@@ -1,4 +1,4 @@
-version=1.8.0
-url=https://github.com/qwert123456qwe/PlayLink/releases/download/v1.8.0/PlayLink.exe
-sha256=eb9f0cfbb539b2cb848b96e9fa4e7e39c791eefc8d2c9cb0c6fee8ee184c5ddf
-notes=1. 预设源默认链接 GitHub，启动时自动同步最新游戏预设（内置 111 个）\n2. 启动时自动检测新版本并提示是否更新
+version=2.1.0
+url=https://github.com/qwert123456qwe/PlayLink/releases/download/v2.1.0/PlayLink.exe
+sha256=A70E46CF7E5368A8BE6969D8920D8C4BB3E54D73B8C799E18576712E199162A7
+notes=1. 新增多人房间大厅 / 房间列表，局域网与公共大厅房间一键加入\n2. 房主多人转发优化：每位朋友独立异步队列，慢连接不拖慢其他人\n3. 新增私有 Relay 节点、NAT 类型检测、智能选路、断线会话自动恢复与诊断面板
