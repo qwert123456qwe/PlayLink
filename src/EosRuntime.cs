@@ -33,7 +33,7 @@ namespace PlayLink
 
         public static string ConfigDir
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PlayLink"); }
+            get { return PlayPaths.Config; }
         }
 
         public static string ConfigPath
@@ -163,7 +163,12 @@ namespace PlayLink
         EosOnIncomingConnectionRequestCb incomingCb;
 
         readonly ConcurrentQueue<SendItem> sendQueue = new ConcurrentQueue<SendItem>();
+        int lastTraffic; // 最近一次 P2P 收发时间：联机期间 1ms 高频轮询，空闲 2ms 省 CPU
         readonly ConcurrentQueue<IntPtr> acceptQueue = new ConcurrentQueue<IntPtr>();
+        readonly ConcurrentQueue<string> acceptPuidQueue = new ConcurrentQueue<string>();
+        readonly HashSet<string> acceptedPuid = new HashSet<string>();
+        readonly Dictionary<string, int> acceptRetryAt = new Dictionary<string, int>();
+        readonly HashSet<string> connectedPuid = new HashSet<string>();
 
         readonly object handlerLock = new object();
         readonly Dictionary<string, Action<byte[]>> handlers = new Dictionary<string, Action<byte[]>>();
@@ -219,9 +224,10 @@ namespace PlayLink
                 while (sendQueue.TryDequeue(out junk)) { }
                 IntPtr junk2;
                 while (acceptQueue.TryDequeue(out junk2)) { }
+                string junk3; while (acceptPuidQueue.TryDequeue(out junk3)) { }
                 SetState(S_STARTING, "正在登录 Epic 网络…");
                 worker = new Thread(SdkThreadMain);
-                worker.IsBackground = true;
+                Util.BoostNetThread(worker);
                 worker.Start();
             }
         }
@@ -257,7 +263,7 @@ namespace PlayLink
                 foreach (string c in candidates) { if (File.Exists(c)) return c; }
             }
             catch { }
-            // 2) 内嵌在 exe 资源里的 EOS 运行库，释放到 %APPDATA%\PlayLink\eos\
+            // 2) 内嵌在 exe 资源里的 EOS 运行库，释放到 D:\PlayLinkData\eos\
             try
             {
                 Assembly asm = Assembly.GetExecutingAssembly();
@@ -523,7 +529,8 @@ namespace PlayLink
                     // 就绪后：有收发包时 1ms 立即再轮询；空闲时等待唤醒信号（最多 2ms），发送/连接请求到来零等待
                     if (step == 4)
                     {
-                        int waitMs = (busy || !sendQueue.IsEmpty) ? 1 : 2;
+                        bool active = busy || !sendQueue.IsEmpty || (Environment.TickCount - lastTraffic) < 1500;
+                        int waitMs = active ? 1 : 2;
                         try { wakeEvt.WaitOne(waitMs); } catch { Thread.Sleep(waitMs); }
                     }
                     else Thread.Sleep(8);
@@ -555,6 +562,7 @@ namespace PlayLink
             catch { }
             notifyId = 0;
             hLocalUser = IntPtr.Zero;
+            acceptedPuid.Clear(); connectedPuid.Clear(); acceptRetryAt.Clear();
             lock (handlerLock) { puidToHandle.Clear(); handleToPuid.Clear(); }
         }
 
@@ -602,6 +610,47 @@ namespace PlayLink
                 if (r == 0) Log("[Epic] 已接受来自 " + ShortId(rp) + " 的 P2P 连接请求");
                 else Log("[Epic] 接受 P2P 连接请求返回 " + EosApi.ResultName(r));
             }
+            string sp;
+            List<string> retry = null;
+            int tnow = Environment.TickCount;
+            while (acceptPuidQueue.TryDequeue(out sp))
+            {
+                if (hLocalUser == IntPtr.Zero || socketIdAddr == IntPtr.Zero || hP2P == IntPtr.Zero) continue;
+                if (acceptedPuid.Contains(sp)) continue;
+                int retryAt;
+                if (acceptRetryAt.TryGetValue(sp, out retryAt) && unchecked(tnow - retryAt) < 0)
+                {
+                    if (retry == null) retry = new List<string>();
+                    retry.Add(sp);
+                    continue;
+                }
+                IntPtr rh = GetHandleForPuid(sp);
+                if (rh == IntPtr.Zero)
+                {
+                    acceptRetryAt[sp] = unchecked(tnow + 1500);
+                    if (retry == null) retry = new List<string>();
+                    retry.Add(sp);
+                    continue;
+                }
+                EosP2PAcceptConnectionOptions opt = new EosP2PAcceptConnectionOptions();
+                opt.ApiVersion = 1; opt.LocalUserId = hLocalUser; opt.RemoteUserId = rh; opt.SocketId = socketIdAddr;
+                int r = EosApi.P2PAcceptConnection(hP2P, ref opt);
+                if (r == 0)
+                {
+                    acceptedPuid.Add(sp);
+                    acceptRetryAt.Remove(sp);
+                    Log("[Epic] 已主动接受对端 " + ShortId(sp) + " 的 P2P 连接");
+                }
+                else
+                {
+                    bool first = !acceptRetryAt.ContainsKey(sp);
+                    acceptRetryAt[sp] = unchecked(tnow + 1500);
+                    if (retry == null) retry = new List<string>();
+                    retry.Add(sp);
+                    if (first) Log("[Epic] 主动接受对端 P2P 连接返回 " + EosApi.ResultName(r) + "，稍后自动重试");
+                }
+            }
+            if (retry != null) foreach (string rs in retry) acceptPuidQueue.Enqueue(rs);
         }
 
         static string ShortId(string id)
@@ -647,8 +696,10 @@ namespace PlayLink
                 if (rr != 0) break;
                 if (written == 0 || written > 1600) continue;
                 any = true;
+                lastTraffic = Environment.TickCount;
                 string puid = ResolvePuid(peerId);
                 if (puid == null) continue;
+                connectedPuid.Add(puid);
                 byte[] data = new byte[(int)written];
                 Marshal.Copy(rxBuf, data, 0, (int)written);
                 Action<byte[]> h = null;
@@ -718,7 +769,8 @@ namespace PlayLink
                     o.Channel = 0;
                     o.DataLengthBytes = (uint)it.Data.Length;
                     o.Data = buf;
-                    o.AllowDelayedDelivery = 1;
+                    // 连接已建立时禁止攒包（低延迟）；握手阶段必须允许延迟投递，否则首包会被 EOS 直接丢弃，连接永远建不起来
+                    o.AllowDelayedDelivery = connectedPuid.Contains(it.Puid) ? 0 : 1;
                     o.Reliability = 0;
                     o.DisableAutoAcceptConnection = 0;
                     r = EosApi.P2PSendPacket(hP2P, ref o);
@@ -726,6 +778,7 @@ namespace PlayLink
                 catch { r = -1; }
                 if (r != 0)
                 {
+                    connectedPuid.Remove(it.Puid);
                     sendFailCount++;
                     if (sendFailCount - sendFailLogged >= 100)
                     {
@@ -741,6 +794,15 @@ namespace PlayLink
         {
             if (string.IsNullOrEmpty(puid)) return;
             lock (handlerLock) { handlers[puid] = handler; }
+            AcceptPeer(puid);
+        }
+
+        /// <summary>主动调用 EOS_P2P_AcceptConnection：EOS P2P 要求双方都接受连接后才能收发数据（仅等回调可能造成双方互等）。</summary>
+        public void AcceptPeer(string puid)
+        {
+            if (string.IsNullOrEmpty(puid) || state != S_READY) return;
+            acceptPuidQueue.Enqueue(puid);
+            try { wakeEvt.Set(); } catch { }
         }
 
         public void RemovePeerHandler(string puid)
@@ -757,7 +819,8 @@ namespace PlayLink
             if (sendQueue.Count > 4096) return false;
             SendItem it = new SendItem();
             it.Puid = remotePuid;
-            it.Data = (byte[])data.Clone();
+            it.Data = data; // 调用方（ReliableUdpChannel）发送后不再修改该包字节，免去每片一次 Clone 拷贝
+            lastTraffic = Environment.TickCount;
             sendQueue.Enqueue(it);
             try { wakeEvt.Set(); } catch { }
             return true;
@@ -795,7 +858,7 @@ namespace PlayLink
         public EosPeerChannel(EosRuntime eos, string peerPuid, SessionCrypto crypto = null)
         {
             this.eos = eos; this.peerPuid = peerPuid;
-            inner = new ReliableUdpChannel("eos", delegate (byte[] pkt) { eos.Send(peerPuid, pkt); }, crypto);
+            inner = new ReliableUdpChannel("eos", delegate (byte[] pkt) { eos.Send(peerPuid, pkt); }, crypto, 60000);
             eos.AddPeerHandler(peerPuid, inner.OnPacketDirect);
         }
 

@@ -75,6 +75,7 @@ namespace PlayLink
             public BlockingCollection<byte[]> WriteQueue;
             public UdpClient GameUdp;          // 房主侧：连向本机游戏的 UDP
             public IPEndPoint GuestUdpRemote;  // 朋友侧：游戏发来的来源地址
+            public UdpClient GuestListener;    // 朋友侧：本地监听套接字缓存（避免每个回包线性查找）
             public volatile bool ReadDone;
             public volatile bool WriteDone;
         }
@@ -84,7 +85,7 @@ namespace PlayLink
             this.channel = channel; this.isHost = isHost; this.targetHost = targetHost; this.bindAddr = bindAddr;
             this.ports = ports; this.log = log;
             this.channel.OnDead += OnChannelDead;
-            dispatchThread = new Thread(DispatchLoop); dispatchThread.IsBackground = true; dispatchThread.Start();
+            dispatchThread = new Thread(DispatchLoop); Util.BoostNetThread(dispatchThread); dispatchThread.Start();
             if (!isHost) StartListeners();
         }
 
@@ -114,7 +115,7 @@ namespace PlayLink
                         l.Start();
                         listeners.Add(l);
                         TcpListener ll = l; int port = pm.Port;
-                        Thread t = new Thread(delegate () { AcceptLoop(ll, port); }); t.IsBackground = true; t.Start();
+                        Thread t = new Thread(delegate () { AcceptLoop(ll, port); }); Util.BoostNetThread(t); t.Start();
                         Log("本地监听 TCP " + bindAddr + ":" + pm.Port);
                     }
                     catch (Exception ex) { Log("监听 TCP " + pm.Port + " 失败: " + Friendly(ex)); }
@@ -124,9 +125,11 @@ namespace PlayLink
                     try
                     {
                         UdpClient u = new UdpClient(new IPEndPoint(IPAddress.Parse(bindAddr), pm.Port));
+                        try { u.Client.IOControl(unchecked((int)0x9800000C), new byte[1], null); } catch { } // 关闭 UDP ConnectionReset 干扰
+                        try { u.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, 0xB8); } catch { }
                         udpListeners.Add(u);
                         UdpClient uu = u; int port = pm.Port;
-                        Thread t = new Thread(delegate () { UdpListenLoop(uu, port); }); t.IsBackground = true; t.Start();
+                        Thread t = new Thread(delegate () { UdpListenLoop(uu, port); }); Util.BoostNetThread(t); t.Start();
                         Log("本地监听 UDP " + bindAddr + ":" + pm.Port);
                     }
                     catch (Exception ex) { Log("监听 UDP " + pm.Port + " 失败: " + Friendly(ex)); }
@@ -185,7 +188,7 @@ namespace PlayLink
                     {
                         sid = AllocSid();
                         StreamEntry e = new StreamEntry();
-                        e.Sid = sid; e.Udp = true; e.Port = port; e.GuestUdpRemote = remote;
+                        e.Sid = sid; e.Udp = true; e.Port = port; e.GuestUdpRemote = remote; e.GuestListener = u;
                         streams[sid] = e;
                         udpGuestByRemote[key] = sid;
                         SendRaw(Frame.Open(sid, true, port));
@@ -354,7 +357,7 @@ namespace PlayLink
             }
             else if (e.GuestUdpRemote != null)
             {
-                UdpClient u = FindListener(e.Port);
+                UdpClient u = e.GuestListener ?? FindListener(e.Port);
                 if (u != null) { try { u.Send(data, data.Length, e.GuestUdpRemote); } catch { } }
             }
         }
@@ -382,13 +385,15 @@ namespace PlayLink
             }
             if (!udp)
             {
-                Thread t = new Thread(delegate () { HostConnectTcp(sid, port); }); t.IsBackground = true; t.Start();
+                Thread t = new Thread(delegate () { HostConnectTcp(sid, port); }); Util.BoostNetThread(t); t.Start();
             }
             else
             {
                 try
                 {
                     UdpClient u = new UdpClient();
+                    try { u.Client.IOControl(unchecked((int)0x9800000C), new byte[1], null); } catch { }
+                    try { u.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, 0xB8); } catch { }
                     u.Connect(targetHost, port);
                     StreamEntry e = new StreamEntry();
                     e.Sid = sid; e.Udp = true; e.Port = port; e.GameUdp = u;
@@ -398,7 +403,7 @@ namespace PlayLink
                         FlushEarlyUdp(e);
                     }
                     SendRaw(Frame.OpenR(sid, true));
-                    Thread t = new Thread(delegate () { HostUdpRecvLoop(e); }); t.IsBackground = true; t.Start();
+                    Thread t = new Thread(delegate () { HostUdpRecvLoop(e); }); Util.BoostNetThread(t); t.Start();
                     Log("已转发 UDP :" + port + " → " + targetHost + ":" + port);
                 }
                 catch (Exception ex)
@@ -484,8 +489,8 @@ namespace PlayLink
 
         void StartTcpPumps(StreamEntry e)
         {
-            Thread wt = new Thread(delegate () { WriteLoop(e); }); wt.IsBackground = true; wt.Start();
-            Thread rt = new Thread(delegate () { ReadLoop(e); }); rt.IsBackground = true; rt.Start();
+            Thread wt = new Thread(delegate () { WriteLoop(e); }); Util.BoostNetThread(wt); wt.Start();
+            Thread rt = new Thread(delegate () { ReadLoop(e); }); Util.BoostNetThread(rt); rt.Start();
         }
 
         void WriteLoop(StreamEntry e)

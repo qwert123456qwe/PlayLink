@@ -4,17 +4,12 @@ using System.Text;
 
 namespace PlayLink
 {
-    /// <summary>本地配置读写（%APPDATA%\PlayLink）：自定义信令/中继服务器、预设顺序与最近使用、诊断包/配置导入导出。</summary>
+    /// <summary>本地配置读写（D:\PlayLinkData，可用 PLAYLINK_DATA_DIR 覆盖）：自定义信令/中继服务器、预设顺序与最近使用、诊断包/配置导入导出。</summary>
     public static class Settings
     {
         public static string Dir
         {
-            get
-            {
-                string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PlayLink");
-                try { if (!Directory.Exists(d)) Directory.CreateDirectory(d); } catch { }
-                return d;
-            }
+            get { return PlayPaths.Config; }
         }
 
         public static string PathOf(string name) { return Path.Combine(Dir, name); }
@@ -50,6 +45,121 @@ namespace PlayLink
                 return false;
             }
             return WriteText("broker.txt", host + "|" + port + "|" + (tls ? "1" : "0"));
+        }
+
+        // ---------------- OpenP2P 加速通道（可选） ----------------
+        // 可借用的公共节点（来自 OPL 公开节点配置，可能随时失效；也可切换自定义填自己的 Token）
+        public const string O2PNodePrimary = "primary";   // api.openp2p.cn（免 Token）
+        public const string O2PNodeBackup = "backup";     // p.gldhn.top（免 Token）
+        public const string O2PNodeFastP2P = "fastp2p";   // fastp2p.top（实验节点）
+        public const string O2PNodeCustom = "custom";     // 自填 Token / 服务器
+
+        public static string OpenP2PMode
+        {
+            get
+            {
+                string m = ReadOpenP2PField("mode");
+                if (m.Length > 0) return m;
+                return OpenP2PToken.Length > 0 ? O2PNodeCustom : O2PNodePrimary;
+            }
+        }
+        public static bool OpenP2PEnabled
+        {
+            get { return ReadText("openp2p.txt").IndexOf("enabled=1", StringComparison.OrdinalIgnoreCase) >= 0; }
+        }
+        public static string OpenP2PToken { get { return ReadOpenP2PField("token"); } }
+        public static string OpenP2PHost { get { string h = ReadOpenP2PField("host"); return h.Length > 0 ? h : "api.openp2p.cn"; } }
+        public static string OpenP2PNode { get { return ReadOpenP2PField("node"); } }
+
+        static string ReadOpenP2PField(string key)
+        {
+            string t = ReadText("openp2p.txt");
+            foreach (string raw in t.Replace("\r", "").Split('\n'))
+            {
+                int eq = raw.IndexOf('=');
+                if (eq > 0 && string.Equals(raw.Substring(0, eq).Trim(), key, StringComparison.OrdinalIgnoreCase))
+                    return raw.Substring(eq + 1).Trim();
+            }
+            return "";
+        }
+
+        public static bool SaveOpenP2P(bool enabled, string mode, string token, string host, string node, out string err)
+        {
+            err = null;
+            mode = (mode ?? "").Trim().ToLowerInvariant();
+            if (mode != O2PNodePrimary && mode != O2PNodeBackup && mode != O2PNodeFastP2P && mode != O2PNodeCustom) mode = O2PNodePrimary;
+            token = (token ?? "").Trim();
+            host = (host ?? "").Trim();
+            node = (node ?? "").Trim();
+            if (host.Length == 0) host = "api.openp2p.cn";
+            if (enabled)
+            {
+                if (mode == O2PNodeCustom)
+                {
+                    ulong tk;
+                    if (!ulong.TryParse(token, out tk) || tk == 0) { err = "自定义节点请填写正确的 OpenP2P Token（纯数字）"; return false; }
+                    if (host.Length < 3 || host.IndexOf(' ') >= 0 || host.IndexOf('/') >= 0) { err = "服务器地址格式有误，例如 api.openp2p.cn"; return false; }
+                }
+                if (node.Length > 0 && (node.Length < 8 || node.Length > 31)) { err = "节点名需为 8~31 个字符，或留空自动生成"; return false; }
+            }
+            return WriteText("openp2p.txt", "enabled=" + (enabled ? "1" : "0") + "\nmode=" + mode + "\ntoken=" + token + "\nhost=" + host + "\nnode=" + node + "\n");
+        }
+
+        // ---------------- EasyTier 虚拟局域网（可选，实验） ----------------
+        // easytier.txt 内容：enabled=1/0、peer=公共共享节点（多个用逗号分隔）
+        public const string EasyTierDefaultPeer = "tcp://p.gldhn.top:11010";
+
+        public static bool EasyTierEnabled
+        {
+            get { return ReadText("easytier.txt").IndexOf("enabled=1", StringComparison.OrdinalIgnoreCase) >= 0; }
+        }
+
+        public static string EasyTierPeer
+        {
+            get
+            {
+                string p = ReadEasyTierField("peer");
+                return p.Length > 0 ? p : EasyTierDefaultPeer;
+            }
+        }
+
+        static string ReadEasyTierField(string key)
+        {
+            string t = ReadText("easytier.txt");
+            foreach (string raw in t.Replace("\r", "").Split('\n'))
+            {
+                int eq = raw.IndexOf('=');
+                if (eq > 0 && string.Equals(raw.Substring(0, eq).Trim(), key, StringComparison.OrdinalIgnoreCase))
+                    return raw.Substring(eq + 1).Trim();
+            }
+            return "";
+        }
+
+        public static bool SaveEasyTier(bool enabled, string peer, out string err)
+        {
+            err = null;
+            peer = (peer ?? "").Trim();
+            if (peer.Length == 0) peer = EasyTierDefaultPeer;
+            if (enabled)
+            {
+                string[] parts = peer.Split(new char[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                int valid = 0;
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    string p = parts[i].Trim();
+                    int idx = p.IndexOf("://", StringComparison.Ordinal);
+                    if (idx <= 0) continue;
+                    string scheme = p.Substring(0, idx).ToLowerInvariant();
+                    if (scheme != "tcp" && scheme != "udp" && scheme != "ws" && scheme != "wss" && scheme != "quic" && scheme != "wg") continue;
+                    if (p.IndexOf(' ', idx) < 0) valid++;
+                }
+                if (valid == 0)
+                {
+                    err = "EasyTier 公共节点格式应类似 tcp://p.gldhn.top:11010（多个可用逗号分隔）";
+                    return false;
+                }
+            }
+            return WriteText("easytier.txt", "enabled=" + (enabled ? "1" : "0") + "\npeer=" + peer + "\n");
         }
 
         // ---------------- 最近使用的预设 ----------------
@@ -173,6 +283,8 @@ namespace PlayLink
             AppendSection(sb, "presets_url", ReadText("presets_url.txt"));
             AppendSection(sb, "presets_cloud", ReadText("presets_cloud.txt"));
             AppendSection(sb, "broker", ReadText("broker.txt"));
+            AppendSection(sb, "openp2p", ReadText("openp2p.txt"));
+            AppendSection(sb, "easytier", ReadText("easytier.txt"));
             AppendSection(sb, "preset_order", ReadText("preset_order.txt"));
             AppendSection(sb, "last_preset", ReadText("last_preset.txt"));
             AppendSection(sb, "whitelist", ReadText("whitelist.txt"));
@@ -206,7 +318,7 @@ namespace PlayLink
                         try
                         {
                             string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(buf.ToString()));
-                            if (cur == "eos_config" || cur == "presets_url" || cur == "presets_cloud" || cur == "broker" || cur == "preset_order" || cur == "last_preset"
+                            if (cur == "eos_config" || cur == "presets_url" || cur == "presets_cloud" || cur == "broker" || cur == "openp2p" || cur == "easytier" || cur == "preset_order" || cur == "last_preset"
                                 || cur == "whitelist" || cur == "rooms" || cur == "update_url")
                             {
                                 if (WriteText(cur + ".txt", decoded)) count++;

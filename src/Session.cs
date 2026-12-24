@@ -26,6 +26,10 @@ namespace PlayLink
         readonly string topicGu, topicHg;
         readonly string localEosId;
         readonly string peerEosId;
+        // 打洞 / Epic P2P 建立与判定超时（给点对点连接更多时间，避免过早退回中继）
+        const int PunchTimeoutMs = 20000;
+        const int DirectWaitMs = 20000;
+        const int EosConnectTimeoutMs = 60000;
         readonly SessionCrypto crypto;
 
         MqttChannel relayCh;
@@ -37,7 +41,7 @@ namespace PlayLink
         StreamManager streams;
         readonly object stateLock = new object();
         bool localConfirmed, peerDirect, decided;
-        bool useEosOnFallback;
+        bool useEosOnFallback, smartSkipped;
         int lastDirectNotify;
         IPEndPoint confirmedEp;
         volatile bool stopped;
@@ -59,6 +63,8 @@ namespace PlayLink
             if (tr == "eos") return "Epic 网络";
             if (tr == "direct") return "P2P 直连";
             if (tr == "relay") return "服务器中继";
+            if (tr == "open2p2") return "OpenP2P 加速";
+            if (tr == "easytier") return "EasyTier 局域网";
             return tr;
         }
 
@@ -104,10 +110,20 @@ namespace PlayLink
             if (bothEos && !relayOnly)
             {
                 // 延迟优先：双方即使已登录 Epic，也先尝试点对点 UDP 直连（通常比经过 Epic 中转更低延迟）；
-                // 2.5 秒内没打通再自动改用 Epic 网络，Epic 再失败降级中继。
+                // 智能选路：NAT 检测为对称/受限时跳过无谓的 UDP 打洞等待，直接走 Epic 网络，降低连接等待并提高成功率。
                 lock (stateLock) { useEosOnFallback = true; }
-                hub.StartPunch(tag, peerCands, OnPunchConfirmed, 6000, OnPunchFail);
-                Log("双方都已登录 Epic 网络，先尝试 UDP P2P 直连（延迟更低；超时自动改用 Epic 网络）...");
+                int natType = NatDetect.Type;
+                if (natType == NatDetect.Blocked)
+                {
+                    smartSkipped = true;
+                    lock (stateLock) { if (!stopped) DoDecideLocked(false); }
+                    Log("智能选路：检测到 UDP 受限，跳过 UDP 打洞，直接使用 Epic 网络（断线自动降级中继）...");
+                }
+                else
+                {
+                    hub.StartPunch(tag, peerCands, OnPunchConfirmed, PunchTimeoutMs, OnPunchFail, OnPeerDirect);
+                    Log("双方都已登录 Epic 网络，先尝试 UDP P2P 直连（延迟更低；超时自动改用 Epic 网络）...");
+                }
             }
             else if (bothEos)
             {
@@ -127,7 +143,7 @@ namespace PlayLink
             }
             else if (!relayOnly)
             {
-                hub.StartPunch(tag, peerCands, OnPunchConfirmed, 6000, OnPunchFail);
+                hub.StartPunch(tag, peerCands, OnPunchConfirmed, PunchTimeoutMs, OnPunchFail, OnPeerDirect);
                 Log("正在尝试 P2P 打洞（同时保持中继通道可用）...");
             }
             else
@@ -168,7 +184,8 @@ namespace PlayLink
             if (sendDirect)
             {
                 Log("收到对端直连数据包: " + ep + "，回告对方");
-                SendDirectNotify();
+                hub.SendNotify(tag, ep); // 低延迟 UDP 回告，对方收到即可立即建立直连
+                SendDirectNotify();      // MQTT 回告作为兜底
             }
             lock (stateLock)
             {
@@ -195,7 +212,11 @@ namespace PlayLink
         void OnFailoverSwitched(string reason)
         {
             Transport = "relay";
-            Log("连接通道超时断开，已自动降级到服务器中继（原因: " + reason + "），连接保持不中断");
+            string desc;
+            if (reason == "backup-active") desc = "对端已切换到服务器中继，本端同步切换（P2P 通道未连通或已失效）";
+            else if (reason == "primary-dead") desc = "P2P 直连/Epic 通道超时，已自动切换到服务器中继";
+            else desc = "P2P 通道不可用（" + reason + "），已自动切换到服务器中继";
+            Log(desc + "，连接保持不中断");
             RaiseStatus("relay");
         }
 
@@ -206,7 +227,7 @@ namespace PlayLink
             if (direct)
             {
                 directCh = new ReliableUdpChannel(hub, tag, confirmedEp, crypto);
-                // 中继通道保持在线作为热备：直连 12 秒收不到对端数据时自动降级，不断线
+                // 中继通道保持在线作为热备：直连 6 秒收不到对端数据时自动降级，不断线
                 failCh = new FailoverChannel(directCh, relayCh);
                 failCh.OnSwitched += OnFailoverSwitched;
                 ch = failCh;
@@ -222,7 +243,8 @@ namespace PlayLink
                 failCh.OnSwitched += OnFailoverSwitched;
                 ch = failCh;
                 Transport = "eos";
-                Log("UDP 直连未能在限定时间内打通，改用 Epic 网络（延迟可能略高，断线自动降级中继）");
+                if (smartSkipped) Log("已按智能选路直接使用 Epic 网络（延迟可能略高，断线自动降级中继）");
+                else Log("UDP 直连未能在限定时间内打通，改用 Epic 网络（延迟可能略高，断线自动降级中继）");
             }
             else
             {
@@ -275,7 +297,7 @@ namespace PlayLink
 
         void ControlLoop()
         {
-            int deadline = Util.Now() + (useEosOnFallback ? 2500 : 6500);
+            int deadline = Util.Now() + DirectWaitMs;
             while (!stopped)
             {
                 bool dec;
@@ -287,17 +309,23 @@ namespace PlayLink
                         lock (stateLock) { if (!decided) DoDecideLocked(false); }
                         continue;
                     }
-                    // 直连已确认但对方的 direct 回告（MQTT QoS0）丢了：每 500ms 重发一次，直到双方都确认，避免明明能直连却退回中继
+                    // 直连已确认但对方的确认回告丢了：每 500ms 重发一次（UDP 优先 + MQTT 兜底），直到双方都确认，避免明明能直连却退回中继
                     bool notify = false;
+                    IPEndPoint notifyEp = null;
                     lock (stateLock)
                     {
                         if (localConfirmed && !peerDirect && Util.Now() - lastDirectNotify >= 500)
                         {
                             lastDirectNotify = Util.Now();
                             notify = true;
+                            notifyEp = confirmedEp;
                         }
                     }
-                    if (notify) SendDirectNotify();
+                    if (notify)
+                    {
+                        hub.SendNotify(tag, notifyEp);
+                        SendDirectNotify();
+                    }
                     Thread.Sleep(25);
                     continue;
                 }
@@ -317,7 +345,7 @@ namespace PlayLink
                 if (tr == "eos")
                 {
                     fch.Send(Frame.Ports(hostPortSpec));
-                    bool ready = WaitReadyFlag(sm, fch, 6000);
+                    bool ready = WaitReadyFlag(sm, fch, EosConnectTimeoutMs);
                     if (stopped) { try { sm.Close(); } catch { } return; }
                     if (!ready)
                     {
@@ -352,8 +380,8 @@ namespace PlayLink
             }
             else
             {
-                int waitUntil = Util.Now() + 15000;
-                int eosDeadline = Util.Now() + 6000;
+                int waitUntil = Util.Now() + EosConnectTimeoutMs;
+                int eosDeadline = Util.Now() + EosConnectTimeoutMs;
                 while (!stopped && Util.Now() < waitUntil)
                 {
                     if (tr == "eos" && (Util.Now() > eosDeadline || IsChannelDead(fch)))
@@ -363,7 +391,8 @@ namespace PlayLink
                         if (fc != null) fc.SwitchToBackup("eos-timeout");
                         else SwitchToRelay();
                         lock (stateLock) { fch = ch; tr = Transport; }
-                        eosDeadline = Util.Now() + 6000;
+                        eosDeadline = Util.Now() + EosConnectTimeoutMs;
+                        waitUntil = Util.Now() + EosConnectTimeoutMs;
                     }
                     byte[] f;
                     try
@@ -432,15 +461,28 @@ namespace PlayLink
         public string EosPuid = "";
         /// <summary>房间密码（可选）：为空表示不设密码；朋友加入时需在「加入房间」页填写相同密码。</summary>
         public string Password = "";
+        /// <summary>大厅/房间列表显示名称（如游戏预设名）。</summary>
+        public string RoomLabel = "";
         /// <summary>朋友白名单（本机联机 ID，不区分大小写）：为空表示不限制；非空时只有名单内 ID 可加入。</summary>
         public List<string> Whitelist = new List<string>();
         // 虚拟网卡（虚拟局域网 10.77.0.0/24）：房主 10.77.0.1，朋友依次 10.77.0.2、10.77.0.3…
         public bool UseVnic;
+        public bool OpenP2PEnabled;
+        public string OpenP2PNode = "";
+        /// <summary>EasyTier 虚拟局域网（可选，实验）：与内置虚拟网卡二选一；启用后房主 10.126.126.1、朋友 10.126.126.2+。</summary>
+        public bool EasyTierEnabled;
+        EasyTierManager easyTier;
+        bool easyTierActive;
+        public bool EasyTierActive { get { return easyTier != null && easyTierActive; } }
+        volatile OpenP2PManager openP2P;
+        volatile bool openP2PActive;
+        int lastO2PWaitLog;
         public string VnicAdapterName = "PlayLink";
         VnicHost vnic;
         public bool VnicActive { get { return vnic != null; } }
         public string VnicError = "";
         readonly Dictionary<string, string> usedVips = new Dictionary<string, string>(); // vip -> gid (需在 slots 锁内访问)
+        readonly Dictionary<string, string> usedEtVips = new Dictionary<string, string>(); // EasyTier vip -> gid (需在 slots 锁内访问)
         readonly string Sid = Util.RandHex(6);
         readonly string Nonce = Util.RandHex(8);
         readonly string SigTopic;
@@ -458,6 +500,9 @@ namespace PlayLink
             public string Transport = "";
             public PeerLink Link;
             public bool Connected;
+            public bool OpenP2PRequested;
+            public string EtVip = "";
+            public int LastEtSeen; // 最近一次收到该朋友 EasyTier 心跳的时间（Util.Now 毫秒）
         }
         readonly Dictionary<string, GuestSlot> slots = new Dictionary<string, GuestSlot>();
         public event Action OnChanged;
@@ -493,8 +538,93 @@ namespace PlayLink
             sigKey = bus.Subscribe(SigTopic, OnSig);
             beaconThread = new Thread(BeaconLoop); beaconThread.IsBackground = true; beaconThread.Start();
             try { lanBeacon = new LanHostBeacon(Code, PortSpec); } catch { }
+            if (EasyTierEnabled && !UseVnic)
+            {
+                string eerr;
+                EasyTierManager em = EasyTierManager.StartHost(Code, Settings.EasyTierPeer, log, OnEasyTierHostExited, out eerr);
+                if (em != null) easyTier = em; // 先挂上，避免退出事件早于赋值到达时状态错乱
+                if (em != null && em.IsAlive)
+                {
+                    easyTierActive = true;
+                    Log("[EasyTier] 虚拟局域网已启动（核心 v" + EasyTierManager.Version + "），本机虚拟 IP " + EasyTierManager.HostVip + "（10.126.126.0/24）；朋友加入后游戏内连接 " + EasyTierManager.HostVip + ":端口（网络生效约需 3~8 秒）");
+                }
+                else
+                {
+                    easyTier = null; easyTierActive = false;
+                    if (em != null) { try { em.Dispose(); } catch { } }
+                    Log("[EasyTier] 启动失败: " + (eerr ?? "进程启动后立即退出") + "（继续使用原有直连/中继通道）");
+                }
+            }
+            else if (EasyTierEnabled && UseVnic) Log("[EasyTier] 已勾选内置虚拟网卡，EasyTier 本次跳过（两者二选一）");
+            if (OpenP2PEnabled && !UseVnic && !easyTierActive)
+            {
+                string node = !string.IsNullOrEmpty(OpenP2PNode) ? OpenP2PNode : OpenP2PManager.DefaultNodeName;
+                string oerr;
+                OpenP2PManager m = OpenP2PManager.StartHost(Code, node, log, OnOpenP2PHostExited, out oerr);
+                if (m != null)
+                {
+                    openP2P = m; OpenP2PNode = node;
+                    Log("[OpenP2P] 房主节点进程已启动（线路: " + OpenP2PManager.ModeDisplayName(OpenP2PManager.CurrentMode) + "），节点名: " + node + "；正在登录 OpenP2P 网络（约 10~20 秒，登录完成后自动接受朋友）...");
+                    OpenP2PManager mm = m;
+                    Thread o2pReadyThread = new Thread(delegate ()
+                    {
+                        string werr;
+                        if (!mm.WaitReady(45000, out werr))
+                        {
+                            if (!running || openP2P != mm) return;
+                            Log("[OpenP2P] 房主节点登录失败: " + werr + "（继续使用原有直连/中继通道）");
+                            openP2P = null; openP2PActive = false;
+                            try { mm.Dispose(); } catch { }
+                            return;
+                        }
+                        if (!running || openP2P != mm) return;
+                        openP2PActive = true;
+                        Log("[OpenP2P] 房主节点已登录上线，节点名: " + node + "；朋友加入时将自动使用 OpenP2P 加速");
+                        PublishBeacon();
+                    });
+                    o2pReadyThread.IsBackground = true; o2pReadyThread.Start();
+                }
+                else
+                {
+                    Log("[OpenP2P] 启动失败: " + oerr + "（自动改用原有直连/中继通道）");
+                }
+            }
             PublishBeacon();
+            PublishLobby();
             return true;
+        }
+
+        void OnEasyTierHostExited()
+        {
+            lock (slots)
+            {
+                easyTierActive = false; easyTier = null;
+                if (!running) return;
+                List<string> rm = null;
+                foreach (KeyValuePair<string, GuestSlot> kv in slots)
+                    if (kv.Value.Transport == "easytier") { if (rm == null) rm = new List<string>(); rm.Add(kv.Key); }
+                if (rm != null)
+                    for (int i = 0; i < rm.Count; i++) { slots.Remove(rm[i]); FreeVipLocked(rm[i]); }
+                usedEtVips.Clear();
+            }
+            if (!running) return;
+            Log("[EasyTier] 房主虚拟网卡进程已退出，EasyTier 朋友已从列表清理；其余通道不受影响，可重新创建房间恢复");
+            if (OnChanged != null) OnChanged();
+        }
+
+        void OnOpenP2PHostExited()
+        {
+            if (!running) return;
+            openP2PActive = false;
+            lock (slots)
+            {
+                List<string> rm = new List<string>();
+                foreach (KeyValuePair<string, GuestSlot> kv in slots)
+                    if (kv.Value.Link == null) rm.Add(kv.Key);
+                for (int i = 0; i < rm.Count; i++) { slots.Remove(rm[i]); FreeVipLocked(rm[i]); }
+            }
+            Log("[OpenP2P] 房主节点进程已退出，等待连接的朋友已清理");
+            if (OnChanged != null) OnChanged();
         }
 
         void BeaconLoop()
@@ -504,6 +634,29 @@ namespace PlayLink
                 Thread.Sleep(1000);
                 if (!running) break;
                 PublishBeacon();
+                PublishLobby();
+                // EasyTier 通道不走 PeerLink 心跳：清理超过 15 秒没有发来心跳的已连接朋友
+                List<string> stale = null;
+                lock (slots)
+                {
+                    int now = Util.Now();
+                    foreach (KeyValuePair<string, GuestSlot> kv in slots)
+                    {
+                        GuestSlot gs = kv.Value;
+                        if (gs.Connected && gs.Transport == "easytier" && gs.LastEtSeen != 0 && now - gs.LastEtSeen > 15000)
+                        {
+                            if (stale == null) stale = new List<string>();
+                            stale.Add(kv.Key);
+                        }
+                    }
+                    if (stale != null)
+                        for (int i = 0; i < stale.Count; i++) { slots.Remove(stale[i]); FreeVipLocked(stale[i]); }
+                }
+                if (stale != null && running)
+                {
+                    Log("有 EasyTier 朋友已离线（超时），已从房间列表清理");
+                    if (OnChanged != null) OnChanged();
+                }
             }
         }
 
@@ -520,9 +673,28 @@ namespace PlayLink
             bus.PublishText(SigTopic, "t=beacon&h=" + Sid + "&p=" + PortSpec + "&c=" + Util.JoinCands(hub.Cands) + "&n=" + Nonce + EosPart() + (vnic != null ? "&vn=1" : ""));
         }
 
+        void PublishLobby()
+        {
+            if (!running) return;
+            try
+            {
+                string nm = string.IsNullOrEmpty(RoomLabel) ? "PlayLink 房间" : RoomLabel;
+                bus.PublishText(LobbyProtocol.Topic, LobbyProtocol.BuildBeacon(Code, nm, PortSpec, !string.IsNullOrEmpty(Password), vnic != null, Settings.PeerId));
+            }
+            catch { }
+        }
+
         void PublishAccept(string gid, string vip)
         {
-            bus.PublishText(SigTopic, "t=accept&g=" + gid + "&h=" + Sid + "&c=" + Util.JoinCands(hub.Cands) + "&n=" + Nonce + EosPart() + (string.IsNullOrEmpty(vip) ? "" : "&v=" + vip));
+            string o2p = openP2PActive ? "&o=" + Uri.EscapeDataString(OpenP2PNode) + "&sp=" + Uri.EscapeDataString(PortSpec) + "&opm=" + OpenP2PManager.CurrentMode + "&opk=" + OpenP2PManager.ConfigFingerprint() : "";
+            string et = easyTierActive ? "&etv=" + Uri.EscapeDataString(EasyTierManager.HostVip) : "";
+            if (easyTierActive)
+            {
+                GuestSlot gs = null;
+                lock (slots) slots.TryGetValue(gid, out gs);
+                if (gs != null && !string.IsNullOrEmpty(gs.EtVip)) et += "&eti=" + Uri.EscapeDataString(gs.EtVip);
+            }
+            bus.PublishText(SigTopic, "t=accept&g=" + gid + "&h=" + Sid + "&c=" + Util.JoinCands(hub.Cands) + "&n=" + Nonce + EosPart() + (string.IsNullOrEmpty(vip) ? "" : "&v=" + vip) + o2p + et);
         }
 
         // 给新加入的朋友分配一个未占用的虚拟 IP（2..254），需在 slots 锁内调用
@@ -537,11 +709,26 @@ namespace PlayLink
             return "";
         }
 
+        // 给新加入的朋友分配一个未占用的 EasyTier 虚拟 IP（10.126.126.2..254），需在 slots 锁内调用
+        string AllocEtVipLocked(string gid)
+        {
+            if (!easyTierActive) return "";
+            for (int i = 2; i < 255; i++)
+            {
+                string vip = "10.126.126." + i;
+                if (!usedEtVips.ContainsKey(vip)) { usedEtVips[vip] = gid; return vip; }
+            }
+            return "";
+        }
+
         void FreeVipLocked(string gid)
         {
             List<string> rm = null;
             foreach (KeyValuePair<string, string> kv in usedVips) if (kv.Value == gid) { if (rm == null) rm = new List<string>(); rm.Add(kv.Key); }
             if (rm != null) for (int i = 0; i < rm.Count; i++) usedVips.Remove(rm[i]);
+            List<string> rmEt = null;
+            foreach (KeyValuePair<string, string> kv in usedEtVips) if (kv.Value == gid) { if (rmEt == null) rmEt = new List<string>(); rmEt.Add(kv.Key); }
+            if (rmEt != null) for (int i = 0; i < rmEt.Count; i++) usedEtVips.Remove(rmEt[i]);
         }
 
         void OnSig(byte[] payload)
@@ -557,6 +744,18 @@ namespace PlayLink
                 string geos = Util.ParseKV(s, "e") ?? "";
                 string guestK = Util.ParseKV(s, "k") ?? "";
                 string w = Util.ParseKV(s, "w") ?? "";
+                bool wantO2P = Util.ParseKV(s, "o2") == "1";
+                bool wantEt = Util.ParseKV(s, "et") == "1";
+                // 房主 OpenP2P 节点仍在登录：先不回复 accept，让朋友每 500ms 重试 join，登录完成后自动走 OpenP2P
+                if (wantO2P && OpenP2PEnabled && !UseVnic && !openP2PActive && openP2P != null)
+                {
+                    if (Util.Now() - lastO2PWaitLog > 3000)
+                    {
+                        lastO2PWaitLog = Util.Now();
+                        Log("有朋友加入，但 OpenP2P 节点仍在登录（通常 10~20 秒），登录完成后将自动接受...");
+                    }
+                    return;
+                }
                 if (string.IsNullOrEmpty(gid) || string.IsNullOrEmpty(gn)) return;
                 if (!string.IsNullOrEmpty(Password) && w != Uri.EscapeDataString(Password))
                 {
@@ -588,12 +787,24 @@ namespace PlayLink
                     {
                         slot = new GuestSlot(); slot.Gid = gid;
                         slot.Vip = AllocVipLocked(gid);
+                        slot.EtVip = AllocEtVipLocked(gid);
                         slots[gid] = slot; isNew = true;
                     }
+                    slot.OpenP2PRequested = wantO2P;
                 }
                 PublishAccept(gid, slot.Vip);
                 if (isNew)
                 {
+                    if (easyTierActive && slot.EtVip.Length > 0 && !wantEt)
+                        Log("有朋友加入房间，但对方未启用 EasyTier；已为对方预留虚拟 IP " + slot.EtVip + "，请对方在高级设置启用 EasyTier 并勾选加入后重新加入");
+                    else if (easyTierActive && slot.EtVip.Length > 0)
+                        Log("有朋友加入房间，EasyTier 虚拟 IP " + slot.EtVip + " 已分配，正在组网…");
+                    if (openP2PActive && slot.OpenP2PRequested)
+                    {
+                        Log("有朋友加入房间，等待 OpenP2P 加速打通端口映射...");
+                        if (OnChanged != null) OnChanged();
+                        return;
+                    }
                     Log("有朋友加入房间，正在建立隧道...");
                     if (OnChanged != null) OnChanged();
                     byte[] ecdhSecret = null;
@@ -606,6 +817,7 @@ namespace PlayLink
                     GuestSlot slotRef = slot;
                     link.StreamsReady += delegate (PeerLink l, StreamManager sm)
                     {
+                        if (slotRef.Link != l) return;
                         VnicHost vh = vnic;
                         if (vh != null && slotRef.Vip.Length > 0 && vh.AddGuest(slotRef.Vip, sm))
                         {
@@ -613,6 +825,7 @@ namespace PlayLink
                         }
                         sm.OnFatal += delegate
                         {
+                            if (slotRef.Link != l) return; // 已切换为 EasyTier 等其它传输，旧隧道的回调忽略
                             bool wasConnected = slotRef.Connected;
                             slotRef.Connected = false;
                             lock (slots)
@@ -633,18 +846,21 @@ namespace PlayLink
                     };
                     link.Connected += delegate (PeerLink l, List<PortMap> p, string tr)
                     {
+                        if (slotRef.Link != l) return;
                         slotRef.Transport = tr; slotRef.Connected = true;
                         Log("朋友已连通，方式: " + PeerLink.TransportName(tr) + "，可以开始在游戏里联机了");
                         if (OnChanged != null) OnChanged();
                     };
                     link.StatusChanged += delegate (PeerLink l, string tr)
                     {
+                        if (slotRef.Link != l) return;
                         slotRef.Transport = tr;
                         if (slotRef.Connected) Log("与朋友的连接已切换为: " + PeerLink.TransportName(tr));
                         if (OnChanged != null) OnChanged();
                     };
                     link.Failed += delegate (PeerLink l, string why)
                     {
+                        if (slotRef.Link != l) return;
                         Log("与朋友的连接失败: " + why);
                         lock (slots) { slots.Remove(slotRef.Gid); FreeVipLocked(slotRef.Gid); }
                         VnicHost vh = vnic;
@@ -653,6 +869,50 @@ namespace PlayLink
                     };
                     link.Start();
                 }
+            }
+            else if (t == "etok")
+            {
+                // 朋友 EasyTier 组网成功：标记为已连通并停掉旧的备用隧道，避免旧隧道超时把该朋友从列表里清掉
+                string gid = Util.ParseKV(s, "g");
+                string h = Util.ParseKV(s, "h");
+                GuestSlot slot = null;
+                lock (slots) { if (gid != null && h == Sid) slots.TryGetValue(gid, out slot); }
+                if (slot == null) return;
+                PeerLink old = slot.Link;
+                slot.Link = null;
+                if (old != null) { try { old.Close(); } catch { } }
+                slot.Transport = "easytier"; slot.Connected = true; slot.LastEtSeen = Util.Now();
+                Log("朋友已通过 EasyTier 虚拟局域网连通（虚拟 IP " + (slot.EtVip.Length > 0 ? slot.EtVip : "未知") + "），游戏内连接 " + EasyTierManager.HostVip + " 对应端口或局域网搜房即可");
+                if (OnChanged != null) OnChanged();
+            }
+            else if (t == "etping")
+            {
+                string gid = Util.ParseKV(s, "g");
+                string h = Util.ParseKV(s, "h");
+                if (gid == null || h != Sid) return;
+                lock (slots)
+                {
+                    GuestSlot slot = null;
+                    if (slots.TryGetValue(gid, out slot) && slot.Transport == "easytier") slot.LastEtSeen = Util.Now();
+                }
+            }
+            else if (t == "o2p")
+            {
+                string gid = Util.ParseKV(s, "g");
+                string h = Util.ParseKV(s, "h");
+                GuestSlot slot = null;
+                lock (slots) { if (gid != null) slots.TryGetValue(gid, out slot); }
+                if (slot == null || h != Sid) return;
+                slot.Transport = "open2p2"; slot.Connected = true;
+                Log("朋友已通过 OpenP2P 加速连通（游戏端口已映射到本机），可以开始联机了");
+                if (OnChanged != null) OnChanged();
+            }
+            else if (t == "o2pfail")
+            {
+                string gid = Util.ParseKV(s, "g");
+                GuestSlot slot = null;
+                lock (slots) { if (gid != null && slots.TryGetValue(gid, out slot)) { slots.Remove(gid); FreeVipLocked(gid); } }
+                if (slot != null) { Log("朋友的 OpenP2P 加速启动失败，已清理该连接"); if (OnChanged != null) OnChanged(); }
             }
             else if (t == "direct")
             {
@@ -683,22 +943,30 @@ namespace PlayLink
         {
             lock (slots)
             {
-                int connected = 0, direct = 0, eos = 0, relay = 0;
+                int connected = 0, direct = 0, eos = 0, relay = 0, o2p = 0, et = 0;
                 foreach (GuestSlot s in slots.Values)
                 {
                     if (!s.Connected) continue;
                     connected++;
                     if (s.Transport == "eos") eos++;
                     else if (s.Transport == "direct") direct++;
+                    else if (s.Transport == "open2p2") o2p++;
+                    else if (s.Transport == "easytier") et++;
                     else relay++;
                 }
-                if (connected == 0) return "等待朋友加入…";
+                if (connected == 0)
+                {
+                    string etWait = easyTierActive ? " · EasyTier 已开启，本机虚拟 IP " + EasyTierManager.HostVip : "";
+                    return "等待朋友加入…" + etWait;
+                }
                 List<string> parts = new List<string>();
                 if (eos > 0) parts.Add("Epic " + eos);
                 if (direct > 0) parts.Add("直连 " + direct);
+                if (o2p > 0) parts.Add("OpenP2P " + o2p);
+                if (et > 0) parts.Add("EasyTier " + et);
                 if (relay > 0) parts.Add("中继 " + relay);
                 if (parts.Count == 0) { parts.Add("直连 0"); parts.Add("中继 0"); }
-                return "已连接 " + connected + " 位朋友（" + string.Join(" · ", parts.ToArray()) + "）";
+                return "已连接 " + connected + " 位朋友（" + string.Join(" · ", parts.ToArray()) + "）" + (easyTierActive ? " · EasyTier 局域网 " + EasyTierManager.HostVip : "");
             }
         }
 
@@ -809,16 +1077,22 @@ namespace PlayLink
         {
             if (!running) return;
             running = false;
+            try { bus.PublishText(LobbyProtocol.Topic, LobbyProtocol.BuildBye(Code, Settings.PeerId)); } catch { }
             try { bus.PublishText(SigTopic, "t=bye"); } catch { }
             lock (slots)
             {
                 foreach (GuestSlot s in slots.Values) { try { if (s.Link != null) s.Link.Close(); } catch { } }
                 slots.Clear();
                 usedVips.Clear();
+                usedEtVips.Clear();
             }
             VnicHost vh = vnic; vnic = null;
             if (vh != null) { try { vh.Dispose(); } catch { } }
             if (sigKey != null) { bus.Unsubscribe(sigKey); sigKey = null; }
+            OpenP2PManager om = openP2P; openP2P = null; openP2PActive = false;
+            if (om != null) { try { om.Dispose(); } catch { } }
+            EasyTierManager etm = easyTier; easyTier = null; easyTierActive = false;
+            if (etm != null) { try { etm.Dispose(); } catch { } }
             try { if (lanBeacon != null) lanBeacon.Dispose(); } catch { }
             lanBeacon = null;
             try { if (ecdhKey != null) { ecdhKey.Dispose(); ecdhKey = null; } } catch { } ecdhPub = "";
@@ -836,12 +1110,16 @@ namespace PlayLink
         public string Code;
         public string EosPuid = "";
         public string Password = "";
-        readonly string Gid = Util.RandHex(6);
+        /// <summary>大厅/房间列表显示名称（如游戏预设名）。</summary>
+        public string RoomLabel = "";
+        string Gid = Util.RandHex(6);
         readonly string Nonce = Util.RandHex(8);
         string SigTopic;
         string sigKey;
         Thread joinThread;
         volatile bool running;
+        volatile bool sessionWanted;
+        int reconnectAttempts;
         volatile bool accepted;
         volatile bool leaveSent;
         int joinDeadline;
@@ -852,12 +1130,18 @@ namespace PlayLink
         public bool RelayOnly;
         // 虚拟网卡（虚拟局域网 10.77.0.0/24）：朋友侧虚拟 IP 由房主分配
         public bool UseVnic;
+        public bool OpenP2PEnabled;
         public string VnicAdapterName = "PlayLink";
         VnicGuest vnic;
         public bool VnicActive { get { return vnic != null; } }
         public string Vip = "";
         public string VnicError = "";
         PeerLink link;
+        volatile OpenP2PManager openP2P;
+        public bool EasyTierEnabled;
+        EasyTierManager easyTier;
+        public string EtVip = "";
+        public bool EasyTierActive { get { return easyTier != null; } }
         CngKey guestEcdhKey;
         string guestEcdhPub = "";
         public event Action OnChanged;
@@ -879,12 +1163,20 @@ namespace PlayLink
 
         public bool Join(string code)
         {
+            sessionWanted = true;
+            reconnectAttempts = 0;
+            return StartJoin(code);
+        }
+
+        bool StartJoin(string code)
+        {
             if (running)
             {
                 // 上一次连接失败（State==4）后允许直接再次加入：先清理旧会话/虚拟网卡
                 if (State != 4) return false;
                 StopInternal(false);
             }
+            Gid = Util.RandHex(6);
             Code = code;
             SigTopic = "playlink/v2/" + code + "/sig";
             running = true; accepted = false; leaveSent = false; State = 1; StateText = "正在查找房间…"; Transport = ""; Ports = new List<PortMap>();
@@ -892,7 +1184,7 @@ namespace PlayLink
             guestEcdhKey = EcdhHelper.NewKey(out guestEcdhPub);
             Changed();
             sigKey = bus.Subscribe(SigTopic, OnSig);
-            joinDeadline = Util.Now() + 20000;
+            joinDeadline = Util.Now() + ((OpenP2PEnabled && !UseVnic) ? 60000 : 20000);
             joinThread = new Thread(JoinLoop); joinThread.IsBackground = true; joinThread.Start();
             return true;
         }
@@ -918,9 +1210,145 @@ namespace PlayLink
                 if (guestEcdhPub.Length > 0) epart += "&k=" + guestEcdhPub;
                 if (!string.IsNullOrEmpty(Password)) epart += "&w=" + Uri.EscapeDataString(Password);
                 epart += "&id=" + Uri.EscapeDataString(Settings.PeerId);
+                if (OpenP2PEnabled && !UseVnic) epart += "&o2=1";
+                if (EasyTierEnabled && !UseVnic) epart += "&et=1";
                 bus.PublishText(SigTopic, "t=join&g=" + Gid + "&c=" + cands + "&n=" + Nonce + epart);
                 Thread.Sleep(500);
             }
+        }
+
+        // 会话恢复：连接意外中断后自动重新查找同一房间码并重建连接（最多 3 次）
+        void HandleLinkLost(string reason, bool allowReconnect)
+        {
+            bool wanted = sessionWanted;
+            StopInternal(false);
+            if (!wanted || !allowReconnect)
+            {
+                sessionWanted = false;
+                State = 4; StateText = "连接已断开（" + reason + "），请重新加入房间"; Changed();
+                Log("连接已断开: " + reason);
+                return;
+            }
+            if (reconnectAttempts >= 3)
+            {
+                sessionWanted = false;
+                State = 4; StateText = "连接已断开（自动恢复失败，请重新加入）"; Changed();
+                Log("连接中断（" + reason + "），已自动重试 3 次仍未恢复，请重新加入房间");
+                return;
+            }
+            reconnectAttempts++;
+            int attempt = reconnectAttempts;
+            State = 2; StateText = "连接中断，正在自动恢复（" + attempt + "/3）…"; Changed();
+            Log("连接中断（" + reason + "），正在自动恢复（第 " + attempt + "/3 次）...");
+            Thread th = new Thread(delegate ()
+            {
+                Thread.Sleep(1500 + (attempt - 1) * 1000);
+                if (!sessionWanted) return;
+                if (running) return;
+                string code = Code;
+                if (!StartJoin(code)) return;
+                State = 2; StateText = "正在自动恢复连接（" + attempt + "/3）…"; Changed();
+                Log("正在自动重新加入房间 " + code + "（第 " + attempt + "/3 次）...");
+            });
+            th.IsBackground = true; th.Start();
+        }
+
+        void StartOpenP2PLink(string hostNode, string portSpec, string hostSid)
+        {
+            List<PortMap> ps = null;
+            string perr;
+            try { ps = Util.ParsePorts(portSpec, out perr); } catch { ps = null; }
+            if (ps == null || ps.Count == 0)
+            {
+                OpenP2PFailed(hostSid, "房主端口信息无效");
+                return;
+            }
+            string node = OpenP2PManager.DefaultNodeName;
+            string err;
+            OpenP2PManager mgr = OpenP2PManager.StartGuest(Code, node, hostNode, ps, log, OnGuestOpenP2PExited, out err);
+            if (mgr == null) { OpenP2PFailed(hostSid, err ?? "启动失败"); return; }
+            if (!running) { try { mgr.Dispose(); } catch { } return; }
+            openP2P = mgr;
+            State = 2; StateText = "OpenP2P 节点登录中（约 10~20 秒）…"; Changed();
+            Log("[OpenP2P] 加速核心已启动（线路: " + OpenP2PManager.ModeDisplayName(OpenP2PManager.CurrentMode) + "，本机节点 " + node + " → 房主节点 " + hostNode + "），正在登录 OpenP2P 节点（约 10~20 秒）...");
+            string werr;
+            if (!mgr.WaitReady(45000, out werr))
+            {
+                if (openP2P == mgr) { openP2P = null; try { mgr.Dispose(); } catch { } }
+                if (running) OpenP2PFailed(hostSid, werr);
+                return;
+            }
+            if (!running || openP2P != mgr) { try { mgr.Dispose(); } catch { } return; }
+            Thread.Sleep(600); // 等 OpenP2P 按配置启动端口映射
+            Ports = ps; Transport = "open2p2"; State = 3;
+            StateText = "已连接（OpenP2P 加速）";
+            Changed();
+            Log("[OpenP2P] 加速通道已就绪（线路: " + OpenP2PManager.ModeDisplayName(OpenP2PManager.CurrentMode) + "，本机节点 " + node + " → 房主节点 " + hostNode + "），游戏内连接 127.0.0.1 对应端口即可");
+            try { bus.PublishText(SigTopic, "t=o2p&g=" + Gid + "&h=" + hostSid); } catch { }
+        }
+
+        void OpenP2PFailed(string hostSid, string why)
+        {
+            try { bus.PublishText(SigTopic, "t=o2pfail&g=" + Gid + "&h=" + hostSid); } catch { }
+            StopInternal(false);
+            State = 4; StateText = "OpenP2P 启动失败: " + why; Changed();
+            Log("OpenP2P 启动失败: " + why + "（可在「高级」页检查 Token/节点名，或关闭 OpenP2P 后重试）");
+        }
+
+        void OnGuestOpenP2PExited()
+        {
+            if (!running || State != 3) return;
+            OpenP2PManager om = openP2P; openP2P = null;
+            if (om != null) { try { om.Dispose(); } catch { } }
+            HandleLinkLost("OpenP2P 通道已断开", true);
+        }
+
+        void OnGuestEasyTierExited()
+        {
+            if (!running) return;
+            EasyTierManager etm = easyTier; easyTier = null;
+            if (etm != null) { try { etm.Dispose(); } catch { } }
+            if (State == 3 && Transport == "easytier")
+            {
+                HandleLinkLost("EasyTier 虚拟局域网已断开", true);
+            }
+        }
+
+        void StartEasyTierGuest(string hostVip, string myVip, string hn, string hc, string heos, string hvip, byte[] ecdhSecret, string hostSid)
+        {
+            if (!running) { return; }
+            string err;
+            EasyTierManager mgr = EasyTierManager.StartGuest(Code, myVip, hostVip, Settings.EasyTierPeer, log, OnGuestEasyTierExited, out err);
+            if (mgr != null) easyTier = mgr;
+            if (mgr == null || !mgr.IsAlive)
+            {
+                easyTier = null;
+                if (mgr != null) { try { mgr.Dispose(); } catch { } }
+                Log("[EasyTier] 启动失败: " + (err ?? "进程启动后立即退出") + "（自动改用端口转发/原有通道）");
+                if (!running) return;
+                StartAcceptedLink(hn, hc, heos, hvip, ecdhSecret);
+                return;
+            }
+            if (!running) { easyTier = null; try { mgr.Dispose(); } catch { } return; }
+            EtVip = myVip;
+            State = 3; Transport = "easytier";
+            StateText = "已连接（EasyTier 虚拟局域网）";
+            Changed();
+            Log("[EasyTier] 虚拟局域网已连通：本机虚拟 IP " + myVip + "，房主虚拟 IP " + hostVip + "；游戏里直接连接 " + hostVip + "（或局域网刷新房间），网络生效约需 3~8 秒");
+            try { bus.PublishText(SigTopic, "t=etok&g=" + Gid + "&h=" + hostSid); } catch { }
+            // EasyTier 通道不走 PeerLink 心跳：每 3 秒向房主报一次在线，房主据此检测掉线/崩溃
+            string hbHost = hostSid;
+            Thread hb = new Thread(delegate ()
+            {
+                int tick = 0;
+                while (running && easyTier != null && Transport == "easytier")
+                {
+                    if (tick > 0) { try { bus.PublishText(SigTopic, "t=etping&g=" + Gid + "&h=" + hbHost); } catch { } }
+                    tick++;
+                    for (int i = 0; i < 3 && running && easyTier != null && Transport == "easytier"; i++) Thread.Sleep(1000);
+                }
+            });
+            hb.IsBackground = true; hb.Start();
         }
 
         void StartAcceptedLink(string hn, string hc, string heos, string hvip, byte[] ecdhSecret)
@@ -971,25 +1399,21 @@ namespace PlayLink
                 sm.OnFatal += delegate
                 {
                     if (!running || link != l) return;
-                    StopInternal(false);
-                    State = 4;
-                    StateText = "连接已断开（通道超时，请重新加入）";
-                    Changed();
-                    Log("与房主的连接通道超时断开，请重新加入房间");
+                    HandleLinkLost("通道超时", true);
                 };
             };
             lk.Connected += delegate (PeerLink l, List<PortMap> p, string tr)
             {
                 Ports = p; Transport = tr; State = 3;
+                reconnectAttempts = 0;
                 StateText = "已连接（" + PeerLink.TransportName(tr) + "）";
                 Changed();
             };
             lk.Failed += delegate (PeerLink l, string why)
             {
-                // 连接失败时清理隧道和可能已创建的虚拟网卡，方便直接重试
-                StopInternal(false);
-                State = 4; StateText = "连接失败: " + why; Changed();
-                Log("连接失败: " + why);
+                if (!running || (link != null && link != l)) return;
+                bool canRetry = why == null || why.IndexOf("配置无效", StringComparison.Ordinal) < 0;
+                HandleLinkLost("连接失败: " + why, canRetry);
             };
             link = lk;
             lk.Start();
@@ -1010,10 +1434,48 @@ namespace PlayLink
                 string heos = Util.ParseKV(s, "e") ?? "";
                 string hvip = Util.ParseKV(s, "v") ?? "";
                 string hostK = Util.ParseKV(s, "k") ?? "";
+                string hostO2P = Uri.UnescapeDataString(Util.ParseKV(s, "o") ?? "");
+                string portSpec = Uri.UnescapeDataString(Util.ParseKV(s, "sp") ?? "");
+                string hostSid = Util.ParseKV(s, "h") ?? "";
+                string hostMode = Util.ParseKV(s, "opm") ?? "";
+                string hostOpk = Util.ParseKV(s, "opk") ?? "";
+                string etv = Util.ParseKV(s, "etv") ?? "";
+                string eti = Util.ParseKV(s, "eti") ?? "";
                 if (string.IsNullOrEmpty(hn)) return;
                 byte[] ecdhSecret = null;
                 if (guestEcdhKey != null && hostK.Length > 0) ecdhSecret = EcdhHelper.Derive(guestEcdhKey, hostK);
                 accepted = true;
+                if (EasyTierEnabled && !UseVnic && etv.Length > 0 && eti.Length > 0)
+                {
+                    State = 2; StateText = "已找到房主，正在启动 EasyTier 虚拟局域网…";
+                    string ev = etv, ei = eti, ahn = hn, ahc = hc, aheos = heos, ahvip = hvip, ahs = hostSid;
+                    byte[] sec = ecdhSecret;
+                    Thread etThread = new Thread(delegate () { StartEasyTierGuest(ev, ei, ahn, ahc, aheos, ahvip, sec, ahs); });
+                    etThread.IsBackground = true;
+                    etThread.Start();
+                    return;
+                }
+                if (EasyTierEnabled && !UseVnic && etv.Length == 0)
+                    Log("[EasyTier] 已启用但房主未开启 EasyTier 虚拟局域网，本次沿用原有直连/中继通道");
+                if (OpenP2PEnabled && !UseVnic && hostO2P.Length > 0 && portSpec.Length > 0)
+                {
+                    if (hostMode.Length > 0 && !string.Equals(hostMode, Settings.OpenP2PMode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        OpenP2PFailed(hostSid, "线路不一致：房主使用「" + OpenP2PManager.ModeDisplayName(hostMode) + "」，你当前选择「" + OpenP2PManager.ModeDisplayName(Settings.OpenP2PMode) + "」，请双方在高级设置选择同一线路");
+                        return;
+                    }
+                    if (hostOpk.Length > 0 && !string.Equals(hostOpk, OpenP2PManager.ConfigFingerprint(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        OpenP2PFailed(hostSid, "OpenP2P 配置不一致：双方必须选择同一线路；自定义模式需填写同一个 OpenP2P 账号的相同 Token 和服务器");
+                        return;
+                    }
+                    State = 2; StateText = "已找到房主，正在启动 OpenP2P 加速…";
+                    string encodedHost = hostO2P, encodedSpec = portSpec, hs = hostSid;
+                    Thread o2pThread = new Thread(delegate () { StartOpenP2PLink(encodedHost, encodedSpec, hs); });
+                    o2pThread.IsBackground = true;
+                    o2pThread.Start();
+                    return;
+                }
                 State = 2; StateText = "已找到房主，正在建立连接…";
                 // accept 回调运行在 MQTT 读线程上：创建虚拟网卡（netsh 配置可能耗时 1~3 秒）等重活必须挪到独立线程，
                 // 否则会卡住整个 MQTT 接收线程，连 PORTS/直连包/Epic 握手帧都跟着延迟甚至超时
@@ -1038,6 +1500,7 @@ namespace PlayLink
                 if (!running) return;
                 string g = Util.ParseKV(s, "g");
                 if (g != Gid) return;
+                sessionWanted = false;
                 StopInternal(false);
                 State = 4; StateText = "你已被房主移出房间"; Changed();
                 Log("你已被房主移出房间");
@@ -1048,6 +1511,7 @@ namespace PlayLink
                 {
                     // 房主关闭了房间
                     bool wasRunning = running;
+                    sessionWanted = false;
                     StopInternal(false);
                     State = 4; StateText = "房主已关闭房间"; Changed();
                     if (wasRunning) Log("房主已关闭房间，连接断开");
@@ -1073,6 +1537,11 @@ namespace PlayLink
             running = false;
             try { if (link != null) link.Close(); } catch { }
             link = null;
+            OpenP2PManager om = openP2P; openP2P = null;
+            if (om != null) { try { om.Dispose(); } catch { } }
+            EasyTierManager etm = easyTier; easyTier = null;
+            if (etm != null) { try { etm.Dispose(); } catch { } }
+            EtVip = "";
             VnicGuest vg = vnic; vnic = null;
             if (vg != null) { try { vg.Dispose(); } catch { } }
             Vip = ""; VnicError = "";
@@ -1083,6 +1552,7 @@ namespace PlayLink
 
         public void Stop()
         {
+            sessionWanted = false;
             StopInternal(true);
             Changed();
         }

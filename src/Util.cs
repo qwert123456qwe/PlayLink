@@ -10,7 +10,7 @@ namespace PlayLink
     public static class AppInfo
     {
         public const string Name = "PlayLink";
-        public const string Version = "1.8.0";
+        public const string Version = "2.1.0";
         public const string Title = "PlayLink 联机工具";
     }
 
@@ -62,6 +62,14 @@ namespace PlayLink
         public static int Now()
         {
             return Environment.TickCount;
+        }
+
+        /// <summary>把延迟敏感的网络收发/转发线程设为 AboveNormal（后台线程），减少系统繁忙时被普通线程抢占造成的抖动。</summary>
+        public static void BoostNetThread(System.Threading.Thread t)
+        {
+            if (t == null) return;
+            try { t.IsBackground = true; } catch { }
+            try { t.Priority = System.Threading.ThreadPriority.AboveNormal; } catch { }
         }
 
         public static string RandHex(int bytes)

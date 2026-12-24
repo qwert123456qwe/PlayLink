@@ -15,66 +15,30 @@ namespace PlayLink
     /// </summary>
     public class MqttBus
     {
-        // 公共 MQTT 服务器（按顺序尝试；同一服务器 TLS 端口优先，失败立刻换同一服务器的普通端口）
+        // 公共 MQTT 服务器（固定的统一顺序，房主与朋友必须连到同一服务器才能互相发现房间；
+        // 普通端口 1883 延迟更低且链路层数据已有端到端 AES+HMAC 加密，TLS 作为后续备选）
         // 格式: host, port, 是否 TLS
         static readonly string[][] Brokers = new string[][] {
-            new string[] { "broker.emqx.io", "8883", "1" },
             new string[] { "broker.emqx.io", "1883", "0" },
-            new string[] { "test.mosquitto.org", "8883", "1" },
+            new string[] { "broker.emqx.io", "8883", "1" },
             new string[] { "test.mosquitto.org", "1883", "0" },
-            new string[] { "mqtt.eclipseprojects.io", "8883", "1" },
-            new string[] { "mqtt.eclipseprojects.io", "1883", "0" }
+            new string[] { "test.mosquitto.org", "8883", "1" },
+            new string[] { "mqtt.eclipseprojects.io", "1883", "0" },
+            new string[] { "mqtt.eclipseprojects.io", "8883", "1" }
         };
         static List<string[]> brokerOrder;
         static readonly object brokerOrderLock = new object();
 
-        static int ProbeTcp(string host, int port, int timeoutMs)
-        {
-            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
-            TcpClient c = new TcpClient();
-            try
-            {
-                IAsyncResult ar = c.BeginConnect(host, port, null, null);
-                if (!ar.AsyncWaitHandle.WaitOne(timeoutMs)) return -1;
-                c.EndConnect(ar);
-                sw.Stop();
-                return (int)sw.ElapsedMilliseconds;
-            }
-            catch { return -1; }
-            finally { try { c.Close(); } catch { } }
-        }
-
-        // 首次连接时并行探测各公共服务器 TCP 延迟，优先使用最快节点（减少信令/中继等待；数据始终端到端加密）
+        // 固定统一顺序（不再各自测速排序）：避免双方因几毫秒抖动选中不同公共服务器而互相找不到房间，
+        // 同时省去启动时最长 0.85 秒的并行探测等待
         static List<string[]> GetBrokerOrder()
         {
             lock (brokerOrderLock)
             {
                 if (brokerOrder != null) return brokerOrder;
-                string[][] copy = new string[Brokers.Length][];
-                for (int i = 0; i < Brokers.Length; i++) copy[i] = (string[])Brokers[i].Clone();
-                int[] ms = new int[copy.Length];
-                Thread[] ts = new Thread[copy.Length];
-                for (int i = 0; i < copy.Length; i++)
-                {
-                    int idx = i;
-                    ts[i] = new Thread(delegate ()
-                    {
-                        try { ms[idx] = ProbeTcp(copy[idx][0], int.Parse(copy[idx][1]), 700); }
-                        catch { ms[idx] = -1; }
-                    });
-                    ts[i].IsBackground = true;
-                    ts[i].Start();
-                }
-                for (int i = 0; i < ts.Length; i++) { try { ts[i].Join(850); } catch { } }
-                int best = -1, bestMs = int.MaxValue;
-                for (int i = 0; i < ms.Length; i++)
-                {
-                    if (ms[i] >= 0 && ms[i] < bestMs) { bestMs = ms[i]; best = i; }
-                }
-                List<string[]> ordered = new List<string[]>();
-                if (best >= 0) ordered.Add(copy[best]);
-                for (int i = 0; i < copy.Length; i++) if (i != best) ordered.Add(copy[i]);
-                brokerOrder = ordered;
+                List<string[]> list = new List<string[]>();
+                for (int i = 0; i < Brokers.Length; i++) list.Add((string[])Brokers[i].Clone());
+                brokerOrder = list;
                 return brokerOrder;
             }
         }
@@ -96,7 +60,12 @@ namespace PlayLink
         readonly object handlerLock = new object();
         readonly Dictionary<string, Action<byte[]>> handlers = new Dictionary<string, Action<byte[]>>();
         readonly Dictionary<string, string> handlerTopics = new Dictionary<string, string>();
+        // 按主题索引的快速回调表：中继每条数据都要分发，避免每条都线性遍历全部订阅并解码主题
+        readonly Dictionary<string, List<Action<byte[]>>> topicHandlers = new Dictionary<string, List<Action<byte[]>>>();
+        readonly Dictionary<string, byte[]> topicUtf8Cache = new Dictionary<string, byte[]>();
+        readonly object topicCacheLock = new object();
         int handlerSeq = 0;
+        static volatile bool tlsUnsupported; // 本机 Schannel 不支持 TLS 时记住，之后直接走普通端口，省去每个 TLS 节点反复失败等待
         readonly byte[] rbuf = new byte[16384];
         int rpos, rlen;
         string currentBroker = "";
@@ -161,25 +130,27 @@ namespace PlayLink
             List<string[]> defaults = GetBrokerOrder();
             for (int i = 0; i < defaults.Count; i++) list.Add(defaults[i]);
             if (!hasCustom && defaults.Count > 0)
-                Log("已自动按延迟排序公共服务器，优先: " + defaults[0][0] + ":" + defaults[0][1] + (defaults[0][2] == "1" ? " (TLS)" : " (普通连接，数据端到端加密)"));
+                Log("使用统一公共服务器顺序，优先: " + defaults[0][0] + ":" + defaults[0][1] + (defaults[0][2] == "1" ? " (TLS)" : " (普通连接，数据端到端加密)"));
             for (int i = 0; i < list.Count; i++)
             {
                 string h = list[i][0];
                 int port = int.Parse(list[i][1]);
                 useTls = list[i][2] == "1";
+                if (useTls && tlsUnsupported) continue;
                 Log("正在连接信令/中继服务器 " + h + ":" + port + (useTls ? " (TLS)" : "") + " ...");
                 try
                 {
                     ConnectInternal(h, port);
                     connected = true;
                     currentBroker = h + (useTls ? "" : "（非加密）");
-                    readThread = new Thread(ReadLoop); readThread.IsBackground = true; readThread.Start();
-                    pingThread = new Thread(PingLoop); pingThread.IsBackground = true; pingThread.Start();
+                    readThread = new Thread(ReadLoop); Util.BoostNetThread(readThread); readThread.Start();
+                    pingThread = new Thread(PingLoop); Util.BoostNetThread(pingThread); pingThread.Start();
                     Log("已连接服务器: " + h + ":" + port + (useTls ? " (TLS 加密)" : " (普通连接，未加密)"));
                     return true;
                 }
                 catch (Exception ex)
                 {
+                    if (useTls && IsTlsUnsupported(ex)) tlsUnsupported = true;
                     Log("连接 " + h + ":" + port + " 失败: " + ex.Message);
                     try { if (tcp != null) tcp.Close(); } catch { }
                     tcp = null; stream = null;
@@ -337,14 +308,43 @@ namespace PlayLink
             }
         }
 
+        static bool IsTlsUnsupported(Exception ex)
+        {
+            for (Exception e = ex; e != null; e = e.InnerException)
+            {
+                string m = e.Message ?? "";
+                if (m.IndexOf("SSPI", StringComparison.OrdinalIgnoreCase) >= 0
+                    || e is System.Security.Authentication.AuthenticationException) return true;
+            }
+            return false;
+        }
+
+        byte[] TopicBytes(string topic)
+        {
+            lock (topicCacheLock)
+            {
+                byte[] b;
+                if (!topicUtf8Cache.TryGetValue(topic, out b))
+                {
+                    b = Encoding.UTF8.GetBytes(topic);
+                    if (topicUtf8Cache.Count < 2048) topicUtf8Cache[topic] = b;
+                }
+                return b;
+            }
+        }
+
         void PublishRaw(string topic, byte[] payload)
         {
-            byte[] t = Encoding.UTF8.GetBytes(topic);
-            byte[] body = new byte[2 + t.Length + payload.Length];
-            body[0] = (byte)(t.Length >> 8); body[1] = (byte)(t.Length & 0xff);
-            Buffer.BlockCopy(t, 0, body, 2, t.Length);
-            Buffer.BlockCopy(payload, 0, body, 2 + t.Length, payload.Length);
-            WriteRaw(0x30, body);
+            byte[] t = TopicBytes(topic);
+            int bodyLen = 2 + t.Length + payload.Length;
+            byte[] all = new byte[1 + VarIntLen(bodyLen) + bodyLen];
+            AppendPublish(all, 0, t, payload); // 单次分配直接拼出完整 MQTT PUBLISH 包，省去 body 中转分配与拷贝
+            lock (writeLock)
+            {
+                if (stream == null) throw new IOException("未连接");
+                stream.Write(all, 0, all.Length);
+                stream.Flush();
+            }
         }
 
         void EnqueuePendingLocked(string topic, byte[] payload)
@@ -397,7 +397,7 @@ namespace PlayLink
             if (frames == null || frames.Count == 0) return;
             if (frames.Count == 1) { Publish(topic, frames[0]); return; }
             if (closed) return;
-            byte[] tu = Encoding.UTF8.GetBytes(topic);
+            byte[] tu = TopicBytes(topic);
             int total = 0;
             for (int i = 0; i < frames.Count; i++)
             {
@@ -479,7 +479,13 @@ namespace PlayLink
         public string Subscribe(string topic, Action<byte[]> handler)
         {
             string key = "h" + (++handlerSeq);
-            lock (handlerLock) { handlers[key] = handler; handlerTopics[key] = topic; }
+            lock (handlerLock)
+            {
+                handlers[key] = handler; handlerTopics[key] = topic;
+                List<Action<byte[]>> l;
+                if (!topicHandlers.TryGetValue(topic, out l)) { l = new List<Action<byte[]>>(); topicHandlers[topic] = l; }
+                l.Add(handler);
+            }
             SendSubscribe(topic);
             return key;
         }
@@ -489,7 +495,18 @@ namespace PlayLink
             string topic = null;
             lock (handlerLock)
             {
-                if (handlerTopics.ContainsKey(key)) { topic = handlerTopics[key]; handlerTopics.Remove(key); handlers.Remove(key); }
+                if (handlerTopics.ContainsKey(key)) { topic = handlerTopics[key]; handlerTopics.Remove(key); }
+                Action<byte[]> act;
+                if (handlers.TryGetValue(key, out act))
+                {
+                    handlers.Remove(key);
+                    List<Action<byte[]>> l;
+                    if (topic != null && topicHandlers.TryGetValue(topic, out l))
+                    {
+                        l.Remove(act);
+                        if (l.Count == 0) topicHandlers.Remove(topic);
+                    }
+                }
             }
             // 同一主题可能还被别的会话使用，这里不向服务器发 UNSUBSCRIBE，只在本地丢弃回调即可。
         }
@@ -552,6 +569,7 @@ namespace PlayLink
                     {
                         try
                         {
+                            if (defaults[i][2] == "1" && tlsUnsupported) continue;
                             try { TcpClient old = tcp; if (old != null) old.Close(); } catch { }
                             useTls = defaults[i][2] == "1";
                             ConnectInternal(defaults[i][0], int.Parse(defaults[i][1]));
@@ -563,7 +581,12 @@ namespace PlayLink
                             retryDelay = 500;
                             Action h = OnReconnected; if (h != null) h();
                         }
-                        catch { try { TcpClient old = tcp; if (old != null) old.Close(); } catch { } lock (writeLock) { tcp = null; stream = null; } }
+                        catch (Exception ex)
+                        {
+                            if (useTls && IsTlsUnsupported(ex)) tlsUnsupported = true;
+                            try { TcpClient old = tcp; if (old != null) old.Close(); } catch { }
+                            lock (writeLock) { tcp = null; stream = null; }
+                        }
                     }
                     if (!connected && retryDelay < 3000) retryDelay = Math.Min(retryDelay * 2, 3000);
                 }
@@ -582,23 +605,24 @@ namespace PlayLink
             byte[] payload = new byte[body.Length - off];
             Buffer.BlockCopy(body, off, payload, 0, payload.Length);
 
-            List<Action<byte[]>> list = null;
+            // 按主题直接查回调（O(1)），只有单回调时零列表分配；回调在锁外执行，避免阻塞其它订阅
+            Action<byte[]> single = null;
+            List<Action<byte[]>> multi = null;
             lock (handlerLock)
             {
-                foreach (KeyValuePair<string, string> kv in handlerTopics)
+                List<Action<byte[]>> l;
+                if (topicHandlers.TryGetValue(topic, out l) && l.Count > 0)
                 {
-                    if (kv.Value == topic)
-                    {
-                        if (list == null) list = new List<Action<byte[]>>();
-                        list.Add(handlers[kv.Key]);
-                    }
+                    if (l.Count == 1) single = l[0];
+                    else multi = new List<Action<byte[]>>(l);
                 }
             }
-            if (list != null)
+            if (single != null) { try { single(payload); } catch { } }
+            else if (multi != null)
             {
-                foreach (Action<byte[]> a in list)
+                for (int i = 0; i < multi.Count; i++)
                 {
-                    try { a(payload); } catch { }
+                    try { multi[i](payload); } catch { }
                 }
             }
         }

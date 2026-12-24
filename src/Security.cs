@@ -60,6 +60,7 @@ namespace PlayLink
         readonly Aes sendAes, recvAes;
         readonly HMACSHA256 sendMac, recvMac;
         readonly RandomNumberGenerator rng;
+        readonly byte[] sendIv = new byte[16], recvIv = new byte[16];
         readonly object sendLock = new object(), recvLock = new object();
         public readonly bool UsingEcdh;
         public int DecryptFailures;
@@ -93,17 +94,22 @@ namespace PlayLink
             {
                 try
                 {
-                    byte[] iv = new byte[16];
-                    rng.GetBytes(iv);
-                    byte[] ct;
-                    using (ICryptoTransform tr = sendAes.CreateEncryptor(sendAes.Key, iv))
-                        ct = tr.TransformFinalBlock(plain, 0, plain.Length);
-                    byte[] outb = new byte[1 + 16 + ct.Length + 16];
+                    rng.GetBytes(sendIv);
+                    int ctLen = ((plain.Length / 16) + 1) * 16;
+                    byte[] outb = new byte[1 + 16 + ctLen + 16];
                     outb[0] = 1;
-                    Buffer.BlockCopy(iv, 0, outb, 1, 16);
-                    Buffer.BlockCopy(ct, 0, outb, 17, ct.Length);
-                    byte[] tag = sendMac.ComputeHash(outb, 0, 17 + ct.Length);
-                    Buffer.BlockCopy(tag, 0, outb, 17 + ct.Length, 16);
+                    Buffer.BlockCopy(sendIv, 0, outb, 1, 16);
+                    // 直接把密文写进最终缓冲，省去一次密文数组分配与拷贝，降低每帧 GC 压力
+                    using (ICryptoTransform tr = sendAes.CreateEncryptor(sendAes.Key, sendIv))
+                    {
+                        // TransformBlock 只接受整块输入：先直接加密完整块，尾部不足一块（含 PKCS7 填充）由 TransformFinalBlock 输出
+                        int full = plain.Length & ~15;
+                        int written = full > 0 ? tr.TransformBlock(plain, 0, full, outb, 17) : 0;
+                        byte[] tail = tr.TransformFinalBlock(plain, full, plain.Length - full);
+                        if (tail != null && tail.Length > 0) Buffer.BlockCopy(tail, 0, outb, 17 + written, tail.Length);
+                    }
+                    byte[] tag = sendMac.ComputeHash(outb, 0, 17 + ctLen);
+                    Buffer.BlockCopy(tag, 0, outb, 17 + ctLen, 16);
                     return outb;
                 }
                 catch { return null; }
@@ -123,9 +129,8 @@ namespace PlayLink
                     int diff = 0;
                     for (int i = 0; i < 16; i++) diff |= tag[i] ^ data[off + 17 + ctLen + i];
                     if (diff != 0) { DecryptFailures++; return null; }
-                    byte[] iv = new byte[16];
-                    Buffer.BlockCopy(data, off + 1, iv, 0, 16);
-                    using (ICryptoTransform tr = recvAes.CreateDecryptor(recvAes.Key, iv))
+                    Buffer.BlockCopy(data, off + 1, recvIv, 0, 16);
+                    using (ICryptoTransform tr = recvAes.CreateDecryptor(recvAes.Key, recvIv))
                         return tr.TransformFinalBlock(data, off + 17, ctLen);
                 }
                 catch { DecryptFailures++; return null; }

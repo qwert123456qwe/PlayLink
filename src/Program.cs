@@ -6,10 +6,10 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("PlayLink 联机工具")]
 [assembly: AssemblyProduct("PlayLink")]
-[assembly: AssemblyDescription("异地局域网联机工具（P2P 直连 / 服务器中继 / Epic 网络）")]
-[assembly: AssemblyVersion("1.8.0.0")]
-[assembly: AssemblyFileVersion("1.8.0.0")]
-[assembly: AssemblyInformationalVersion("1.8.0")]
+[assembly: AssemblyDescription("异地局域网联机工具（P2P 直连 / 服务器中继 / Epic 网络 / OpenP2P 加速）")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyInformationalVersion("2.1.0")]
 
 namespace PlayLink
 {
@@ -30,6 +30,8 @@ namespace PlayLink
         [STAThread]
         static int Main(string[] args)
         {
+            // 低延迟 GC：尽量把 Gen2 回收延后，减少游戏数据转发过程中的 GC 停顿抖动
+            try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; } catch { }
             if (HasArg(args, "--version") || HasArg(args, "-v"))
             {
                 try { AttachConsole(-1); } catch { }
@@ -63,8 +65,7 @@ namespace PlayLink
             {
                 try
                 {
-                    string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PlayLink");
-                    if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    string dir = PlayPaths.Logs;
                     File.AppendAllText(Path.Combine(dir, "crash.log"), DateTime.Now + " " + e.ExceptionObject + "\r\n");
                 }
                 catch { }
@@ -74,7 +75,7 @@ namespace PlayLink
             {
                 try
                 {
-                    string log = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "playlink_error.log");
+                    string log = Path.Combine(PlayPaths.Logs, "playlink_error.log");
                     File.AppendAllText(log, DateTime.Now + " " + e.Exception + "\r\n");
                 }
                 catch { }

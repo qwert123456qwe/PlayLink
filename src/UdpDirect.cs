@@ -122,8 +122,8 @@ namespace PlayLink
             this.crypto = crypto;
             lastRecv = Util.Now();
             subKey = bus.Subscribe(subTopic, OnData);
-            writerThread = new Thread(SendLoop); writerThread.IsBackground = true; writerThread.Start();
-            heartThread = new Thread(HeartLoop); heartThread.IsBackground = true; heartThread.Start();
+            writerThread = new Thread(SendLoop); Util.BoostNetThread(writerThread); writerThread.Start();
+            heartThread = new Thread(HeartLoop); Util.BoostNetThread(heartThread); heartThread.Start();
         }
 
         void OnData(byte[] payload)
@@ -243,7 +243,7 @@ namespace PlayLink
     /// <summary>共享 UDP 套接字：负责 STUN 公网地址探测、打洞、按会话标签分发直连数据包。</summary>
     public class UdpHub
     {
-        const byte KindPunch = 1, KindData = 2, KindAck = 3;
+        const byte KindPunch = 1, KindData = 2, KindAck = 3, KindNotify = 5; // KindNotify：UDP 直连确认通知（替代慢速 MQTT 回告）
         static readonly byte[] Magic = new byte[] { (byte)'P', (byte)'L' };
 
         readonly Socket sock;
@@ -281,6 +281,7 @@ namespace PlayLink
             public uint Tag;
             public List<IPEndPoint> Targets = new List<IPEndPoint>();
             public Action<IPEndPoint> OnConfirmed;
+            public Action OnPeerAck;
             public Action OnFail;
             public int Start;
             public int TimeoutMs;
@@ -295,6 +296,8 @@ namespace PlayLink
             try { sock.SendBufferSize = 512 * 1024; } catch { }
             // 关闭 Windows 的 SIO_UDP_CONNRESET：对端端口未开时 ICMP 不可达不再让 ReceiveFrom 抛 ConnectionReset
             try { sock.IOControl(unchecked((int)0x9800000C), new byte[1], null); } catch { }
+            // 尽力设置 DSCP 优先标记（EF），让路由器/系统 Wi-Fi 调度优先转发联机数据报，降低排队延迟；失败忽略
+            try { sock.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, 0xB8); } catch { }
             LocalPort = ((IPEndPoint)sock.LocalEndPoint).Port;
 
             // 尝试创建 IPv6 套接字（IPv6Only，尽量复用 IPv4 同一个端口；失败则随机端口），用于 IPv6 直连优先
@@ -420,6 +423,7 @@ namespace PlayLink
             for (int i = 0; i < n; i++) { int r = dnsWait - Util.Now(); if (r <= 0) break; try { rs[i].Join(r); } catch { } }
 
             byte[][] txs = new byte[n][];
+            byte[][] reqs = new byte[n][];
             List<int> sent = new List<int>();
             Random rnd = new Random();
             for (int i = 0; i < n; i++)
@@ -432,12 +436,20 @@ namespace PlayLink
                 req[0] = 0; req[1] = 1; // Binding Request
                 req[4] = 0x21; req[5] = 0x12; req[6] = 0xA4; req[7] = 0x42;
                 Buffer.BlockCopy(tx, 0, req, 8, 12);
+                reqs[i] = req;
                 try { sock.SendTo(req, new IPEndPoint(addrs[i], ports[i])); sent.Add(i); } catch { }
             }
             int deadline = Util.Now() + 1300;
+            int resendAt = Util.Now() + 300;
+            bool resent = false;
             byte[] buf = new byte[512];
             while (sent.Count > 0 && Util.Now() < deadline)
             {
+                if (!resent && Util.Now() >= resendAt)
+                {
+                    resent = true;
+                    for (int j = 0; j < sent.Count; j++) { int idx2 = sent[j]; try { sock.SendTo(reqs[idx2], new IPEndPoint(addrs[idx2], ports[idx2])); } catch { } }
+                }
                 int remain = deadline - Util.Now();
                 if (remain <= 0) break;
                 if (!sock.Poll(Math.Min(remain, 200) * 1000, SelectMode.SelectRead)) continue;
@@ -496,15 +508,15 @@ namespace PlayLink
 
         public void Start()
         {
-            Thread rxThread = new Thread(RxLoop); rxThread.IsBackground = true; rxThread.Start();
-            if (sock6 != null) { rxThread6 = new Thread(RxLoop6); rxThread6.IsBackground = true; rxThread6.Start(); }
+            Thread rxThread = new Thread(RxLoop); Util.BoostNetThread(rxThread); rxThread.Start();
+            if (sock6 != null) { rxThread6 = new Thread(RxLoop6); Util.BoostNetThread(rxThread6); rxThread6.Start(); }
             punchThread = new Thread(PunchLoop); punchThread.IsBackground = true; punchThread.Start();
         }
 
-        public void StartPunch(uint tag, List<string> cands, Action<IPEndPoint> onConfirmed, int timeoutMs, Action onFail)
+        public void StartPunch(uint tag, List<string> cands, Action<IPEndPoint> onConfirmed, int timeoutMs, Action onFail, Action onPeerAck = null)
         {
             PunchState ps = new PunchState();
-            ps.Tag = tag; ps.OnConfirmed = onConfirmed; ps.OnFail = onFail; ps.Start = Util.Now(); ps.TimeoutMs = timeoutMs;
+            ps.Tag = tag; ps.OnConfirmed = onConfirmed; ps.OnFail = onFail; ps.OnPeerAck = onPeerAck; ps.Start = Util.Now(); ps.TimeoutMs = timeoutMs;
             foreach (string c in cands)
             {
                 IPAddress ip; int port;
@@ -514,8 +526,9 @@ namespace PlayLink
             }
             if (ps.Targets.Count == 0) { if (onFail != null) onFail(); return; }
             lock (regLock) { punches[tag] = ps; }
-            // 立即先发一轮打洞包，不必等 PunchLoop 的下一个周期
-            SendPunchNow(ps, new Random());
+            // 立即先连发 3 个打洞包，降低首个包丢失/NAT 首次映射丢弃导致打洞失败的概率
+            Random burstR = new Random();
+            for (int b = 0; b < 3; b++) SendPunchNow(ps, burstR);
         }
 
         static byte[] BuildPunchPkt(PunchState ps, Random r)
@@ -536,6 +549,16 @@ namespace PlayLink
                 s.SendTo(pkt, ep);
             }
             catch { }
+        }
+
+        /// <summary>向已确认的对端直连地址发送“我已收到你的打洞包”通知（走 UDP，几毫秒到达，不依赖慢速 MQTT）。</summary>
+        public void SendNotify(uint tag, IPEndPoint ep)
+        {
+            if (ep == null) return;
+            byte[] pkt = new byte[7];
+            pkt[0] = Magic[0]; pkt[1] = Magic[1]; pkt[2] = KindNotify;
+            Frame.PutU32(pkt, 3, tag);
+            SendToEndpoint(pkt, ep);
         }
 
         void SendPunchNow(PunchState ps, Random r)
@@ -570,7 +593,7 @@ namespace PlayLink
             Random r = new Random();
             while (!closed)
             {
-                Thread.Sleep(70);
+                Thread.Sleep(40);
                 List<PunchState> expired = null;
                 List<PunchState> actives = null;
                 lock (regLock)
@@ -586,7 +609,7 @@ namespace PlayLink
                 if (expired != null) foreach (PunchState ps in expired) { Action f = ps.OnFail; if (f != null) { try { f(); } catch { } } }
                 if (actives != null)
                 {
-                    foreach (PunchState ps in actives) SendPunchNow(ps, r);
+                    foreach (PunchState ps in actives) { SendPunchNow(ps, r); SendPunchNow(ps, r); }
                 }
             }
         }
@@ -633,6 +656,18 @@ namespace PlayLink
             if (buf[0] != Magic[0] || buf[1] != Magic[1]) return;
             byte kind = buf[2];
             uint tag = Frame.GetU32(buf, 3);
+            if (kind == KindNotify)
+            {
+                // 对端通过 UDP 直接告知“已收到我方打洞包”：立即确认双向可达，无需等待 MQTT 回告
+                Action ack = null;
+                lock (regLock)
+                {
+                    PunchState psn;
+                    if (punches.TryGetValue(tag, out psn)) ack = psn.OnPeerAck;
+                }
+                if (ack != null) { try { ack(); } catch { } }
+                return;
+            }
             ReliableUdpChannel ch = null;
             PunchState confirmed = null;
             lock (regLock)
@@ -697,7 +732,7 @@ namespace PlayLink
         volatile int lossVal = 0;
         int sentCount;
         int retxCount;
-        int rtoBase = 250;   // 自适应 RTO 基准（由 ACK 往返样本的 SRTT + 4×RTTVAR 计算，限制在 130~700ms）
+        int rtoBase = 200;   // 自适应 RTO 基准（由 ACK 往返样本的 SRTT + 4×RTTVAR 计算，限制在 40~700ms）
         int srtt = -1;
         int rttvar = 0;
         readonly object statLock = new object();
@@ -721,6 +756,8 @@ namespace PlayLink
         volatile bool dead;
         int lastRecv;
         int lastSentAny;
+        int initialDeadMs;
+        bool receivedAny;
         Thread txThread;
         Thread timerThread;
 
@@ -736,17 +773,17 @@ namespace PlayLink
             this.hub = hub; this.tag = tag; this.remote = remote; this.kind = "direct"; this.crypto = crypto;
             lastRecv = Util.Now(); lastSentAny = Util.Now();
             hub.Register(tag, this);
-            txThread = new Thread(TxLoop); txThread.IsBackground = true; txThread.Start();
-            timerThread = new Thread(TimerLoop); timerThread.IsBackground = true; timerThread.Start();
+            txThread = new Thread(TxLoop); Util.BoostNetThread(txThread); txThread.Start();
+            timerThread = new Thread(TimerLoop); Util.BoostNetThread(timerThread); timerThread.Start();
         }
 
         /// <summary>不依赖 UdpHub 的构造：上层给出一个“发送数据报”的回调（用于 Epic 网络 / EOS P2P 等外部通道）。</summary>
-        public ReliableUdpChannel(string kind, Action<byte[]> sendFn, SessionCrypto crypto = null)
+        public ReliableUdpChannel(string kind, Action<byte[]> sendFn, SessionCrypto crypto = null, int initialDeadMs = 0)
         {
-            this.hub = null; this.tag = 0; this.remote = null; this.sendFn = sendFn; this.kind = kind; this.crypto = crypto;
+            this.hub = null; this.tag = 0; this.remote = null; this.sendFn = sendFn; this.kind = kind; this.crypto = crypto; this.initialDeadMs = initialDeadMs;
             lastRecv = Util.Now(); lastSentAny = Util.Now();
-            txThread = new Thread(TxLoop); txThread.IsBackground = true; txThread.Start();
-            timerThread = new Thread(TimerLoop); timerThread.IsBackground = true; timerThread.Start();
+            txThread = new Thread(TxLoop); Util.BoostNetThread(txThread); txThread.Start();
+            timerThread = new Thread(TimerLoop); Util.BoostNetThread(timerThread); timerThread.Start();
         }
 
         void SendRaw(byte[] pkt)
@@ -899,7 +936,7 @@ namespace PlayLink
         {
             while (!closed)
             {
-                Thread.Sleep(4); // 配合 1ms 系统定时器精度：重传检查粒度 4ms，降低丢包恢复延迟
+                Thread.Sleep(2); // 配合 1ms 系统定时器精度：重传检查粒度 2ms，降低丢包恢复延迟
                 try
                 {
                     int now = Util.Now();
@@ -939,7 +976,8 @@ namespace PlayLink
                             if (stale != null) foreach (uint k in stale) rUnrel.Remove(k);
                         }
                     }
-                    if (now - lastRecv > 12000 && !dead)
+                    int deadLimit = receivedAny ? 15000 : (initialDeadMs > 0 ? initialDeadMs : 15000);
+                    if (now - lastRecv > deadLimit && !dead) // 空闲时每 1.5 秒有 ACK 保活：15 秒无任何对端包才判定直连/Epic 失效，给弱网抖动更多恢复时间
                     {
                         dead = true;
                         Action h = OnDead; if (h != null) { try { h(); } catch { } }
@@ -965,6 +1003,7 @@ namespace PlayLink
             if (Frame.GetU32(buf, off + 3) != tag) return;
             byte kind = buf[off + 2];
             lastRecv = Util.Now();
+            receivedAny = true;
             if (ep != null) remote = ep; // 允许 NAT 映射变化
             if (kind == KindUnrel) // 不可靠快速包：单包直投递 / 多分片尽力重组，不 ACK、不重传
             {
@@ -1133,8 +1172,8 @@ namespace PlayLink
                                         rttvar = (rttvar * 3 + diff) / 4;
                                         srtt = (srtt * 7 + sample) / 8;
                                     }
-                                    int rto = srtt + Math.Max(50, rttvar * 4);
-                                    if (rto < 130) rto = 130;
+                                    int rto = srtt + Math.Max(25, rttvar * 4);
+                                    if (rto < 40) rto = 40;
                                     if (rto > 700) rto = 700;
                                     rtoBase = rto;
                                 }
@@ -1192,7 +1231,7 @@ namespace PlayLink
     }
 
     /// <summary>断线自动降级中继：把主通道（直连 / Epic P2P）和备用通道（服务器中继）包成一个逻辑通道。
-    /// 发送始终走 active（初始为主通道）；主通道 12 秒收不到对端数据触发 OnDead 时自动切到备用通道发送，
+    /// 发送始终走 active（初始为主通道）；主通道 6 秒收不到对端数据触发 OnDead 时自动切到备用通道发送，
     /// 同时继续转发主通道残留数据，保证切换瞬间不乱序不丢帧。备用通道也失效时才向上抛 OnDead。</summary>
     public class FailoverChannel : IFrameChannel
     {
@@ -1225,7 +1264,7 @@ namespace PlayLink
                 if (closed) return;
                 if (active == backup) FireDead();
             };
-            pump = new Thread(PumpLoop); pump.IsBackground = true; pump.Start();
+            pump = new Thread(PumpLoop); Util.BoostNetThread(pump); pump.Start();
         }
 
         static bool TryRead(IFrameChannel ch, int ms, out byte[] frame)
@@ -1239,7 +1278,9 @@ namespace PlayLink
 
         void PumpLoop()
         {
-            // 轮询两路队列（主通道优先，保证切换前后严格有序）；空闲时 1ms 休眠，延迟开销可忽略
+            // 事件驱动转发：阻塞等待任一通道来帧立即唤醒（不再 1ms 轮询休眠），
+            // 降低直连 / Epic 通道每包 0~1ms 的转发抖动，同时空闲时几乎不占 CPU
+            BlockingCollection<byte[]>[] waitBoth = null;
             while (!closed)
             {
                 byte[] f;
@@ -1266,7 +1307,31 @@ namespace PlayLink
                     }
                     else if (backup.Incoming.IsAddingCompleted) backupEnded = true;
                 }
-                if (!got) { try { Thread.Sleep(1); } catch { } }
+                if (got) continue;
+                if (primaryEnded && backupEnded) return;
+                try
+                {
+                    byte[] any = null;
+                    if (!primaryEnded && !backupEnded)
+                    {
+                        if (waitBoth == null) waitBoth = new BlockingCollection<byte[]>[] { primary.Incoming, backup.Incoming };
+                        int idx = BlockingCollection<byte[]>.TryTakeFromAny(waitBoth, out any, 200);
+                        if (idx == 1 && any != null && active != backup) SwitchToBackup("backup-active");
+                    }
+                    else if (!primaryEnded)
+                    {
+                        primary.Incoming.TryTake(out any, 200);
+                    }
+                    else if (!backupEnded)
+                    {
+                        backup.Incoming.TryTake(out any, 200);
+                        if (any != null && active != backup) SwitchToBackup("backup-active");
+                    }
+                    if (any != null) { try { incoming.Add(any); } catch { return; } }
+                }
+                catch (ObjectDisposedException) { return; }
+                catch (InvalidOperationException) { waitBoth = null; } // 某通道已 CompleteAdding：回到循环顶部重新判定
+                catch { try { Thread.Sleep(1); } catch { } }
             }
         }
 

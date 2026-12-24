@@ -77,7 +77,19 @@ namespace PlayLink
             if (!mapped) sb.AppendLine("  路由器映射: 未启用或不支持 UPnP/NAT-PMP（不影响中继联机）");
 
             sb.AppendLine();
-            sb.AppendLine("【信令 / 中继服务器 TCP 连通性】");
+            sb.AppendLine("【NAT 类型检测 / 智能选路】");
+            int natType = NatDetect.Unknown;
+            try { natType = NatDetect.Detect(log); } catch { }
+            sb.AppendLine("  检测结果: " + NatDetect.Summary);
+            if (natType == NatDetect.Blocked)
+                sb.AppendLine("  智能选路建议: UDP 受限，双方均已登录 Epic 时跳过 UDP 打洞直接走 Epic 网络；没有 Epic 则自动使用私有 Relay/服务器中继");
+            else if (natType == NatDetect.Symmetric)
+                sb.AppendLine("  智能选路建议: 对称 NAT 下仍会尝试 UDP 直连，失败后自动改用 Epic 网络/私有 Relay");
+            else
+                sb.AppendLine("  智能选路建议: 优先尝试 UDP P2P 直连，超时自动改用 Epic 网络/服务器中继");
+
+            sb.AppendLine();
+            sb.AppendLine("【私有 Relay / 信令服务器 TCP 连通性】");
             List<string> eps = new List<string>();
             try
             {
@@ -113,6 +125,7 @@ namespace PlayLink
             sb.AppendLine();
             sb.AppendLine("【结论建议】");
             if (stunOk && mapped) sb.AppendLine("  直连成功率较高：STUN 与路由器端口映射均正常。");
+            else if (stunOk && natType == NatDetect.Symmetric) sb.AppendLine("  对称 NAT：打洞成功率较低，建议双方启用 Epic 网络，或配置延迟更低的私有 Relay 节点。");
             else if (stunOk) sb.AppendLine("  P2P 打洞通常可用；若双方都是严格 NAT，可配置 Epic 网络或使用中继。");
             else sb.AppendLine("  直连可能较难：建议双方配置 Epic 网络，或使用中继（如公共服务器延迟高，可自建 MQTT 服务器）。");
             if (best >= 0 && best > 300) sb.AppendLine("  信令/中继服务器延迟较高（" + best + " ms），可尝试在「高级」页换用更近的自建服务器。");

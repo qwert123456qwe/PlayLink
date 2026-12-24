@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -387,6 +388,9 @@ namespace PlayLink
         {
             public uint Ip;      // 朋友虚拟 IP（网络字节序的 uint，免去每包拼字符串）
             public StreamManager Sm;
+            public BlockingCollection<byte[]> TxQueue; // 房主转发优化：每位朋友独立发送队列，慢朋友不阻塞其他人
+            public volatile bool Removed;
+            public Thread TxThread;
         }
 
         const uint HostIpNum = 0x0A4D0001u; // 10.77.0.1
@@ -429,10 +433,26 @@ namespace PlayLink
             uint vipNum;
             if (!TryIp4(vip, out vipNum)) return false;
             GuestEntry e = new GuestEntry(); e.Ip = vipNum; e.Sm = sm;
-            lock (lockObj) { guests[vipNum] = e; }
+            e.TxQueue = new BlockingCollection<byte[]>(256);
+            e.TxThread = new Thread(delegate ()
+            {
+                while (!closed && !e.Removed)
+                {
+                    byte[] frame;
+                    try { if (!e.TxQueue.TryTake(out frame, 300)) continue; }
+                    catch { break; }
+                    if (frame == null) continue;
+                    try { e.Sm.SendIpFrame(frame); } catch { }
+                }
+            });
+            e.TxThread.IsBackground = true; e.TxThread.Name = "vnic-tx";
+            GuestEntry old;
+            lock (lockObj) { guests.TryGetValue(vipNum, out old); guests[vipNum] = e; }
+            if (old != null) { old.Removed = true; try { old.TxQueue.CompleteAdding(); } catch { } }
+            e.TxThread.Start();
             sm.ExtraFrameHandler = delegate (byte[] f)
             {
-                if (closed || f == null || f.Length < 21 || f[0] != Frame.IPPKT) return;
+                if (closed || e.Removed || f == null || f.Length < 21 || f[0] != Frame.IPPKT) return;
                 OnFromGuest(vipNum, f, 1, f.Length - 1);
             };
             return true;
@@ -442,7 +462,9 @@ namespace PlayLink
         {
             uint v;
             if (!TryIp4(vip, out v)) return;
-            lock (lockObj) { guests.Remove(v); }
+            GuestEntry old = null;
+            lock (lockObj) { if (guests.TryGetValue(v, out old)) guests.Remove(v); }
+            if (old != null) { old.Removed = true; try { old.TxQueue.CompleteAdding(); } catch { } }
         }
 
         static uint Ip4(byte[] p, int o) { return ((uint)p[o] << 24) | ((uint)p[o + 1] << 16) | ((uint)p[o + 2] << 8) | p[o + 3]; }
@@ -492,9 +514,17 @@ namespace PlayLink
             return b;
         }
 
+        // 非阻塞入队：虚拟网卡流量允许丢弃（TCP 自行重传），队列满时丢新包而不是卡住转发线程
+        void EnqueueFrame(GuestEntry g, byte[] frame)
+        {
+            if (g == null || frame == null || g.Removed) return;
+            try { g.TxQueue.TryAdd(frame); } catch { }
+        }
+
         void SendToGuest(GuestEntry g, byte[] pkt)
         {
-            try { g.Sm.SendIpPacket(pkt); } catch { }
+            if (g == null || g.Removed) return;
+            EnqueueFrame(g, Frame.IpPkt(pkt));
         }
 
         // 房主本机游戏发给虚拟局域网（操作系统送进 TUN）
@@ -527,7 +557,7 @@ namespace PlayLink
                 for (int i = 0; i < targets.Count; i++)
                 {
                     if (frame == null) frame = Frame.IpPkt(pkt);
-                    try { targets[i].Sm.SendIpFrame(frame); } catch { }
+                    EnqueueFrame(targets[i], frame);
                 }
             }
             else if (unicast != null) SendToGuest(unicast, pkt);
@@ -578,22 +608,12 @@ namespace PlayLink
                 byte[] fwdFrame = rewritten ? Frame.IpPkt(f) : null;
                 for (int i = 0; i < targets.Count; i++)
                 {
-                    try
-                    {
-                        if (fwdFrame != null) targets[i].Sm.SendIpFrame(fwdFrame);
-                        else targets[i].Sm.SendIpFrame(f);
-                    }
-                    catch { }
+                    EnqueueFrame(targets[i], fwdFrame != null ? fwdFrame : f);
                 }
             }
             else if (unicast != null)
             {
-                try
-                {
-                    if (rewritten) unicast.Sm.SendIpFrame(Frame.IpPkt(f));
-                    else unicast.Sm.SendIpFrame(f);
-                }
-                catch { }
+                EnqueueFrame(unicast, rewritten ? Frame.IpPkt(f) : f);
             }
         }
 
@@ -601,7 +621,7 @@ namespace PlayLink
         {
             if (disposing) return;
             disposing = true; closed = true;
-            lock (lockObj) { guests.Clear(); }
+            lock (lockObj) { foreach (GuestEntry g in guests.Values) { g.Removed = true; try { g.TxQueue.CompleteAdding(); } catch { } } guests.Clear(); }
             try { tun.Dispose(); } catch { }
         }
     }

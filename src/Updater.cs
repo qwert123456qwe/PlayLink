@@ -41,7 +41,7 @@ namespace PlayLink
             return DefaultUrl;
         }
 
-        static string Fetch(string url, int timeoutMs)
+        internal static string Fetch(string url, int timeoutMs)
         {
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)12288 | (SecurityProtocolType)3072 | (SecurityProtocolType)768;
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
@@ -57,7 +57,7 @@ namespace PlayLink
                 return r.ReadToEnd();
         }
 
-        static string Field(string text, string key)
+        internal static string Field(string text, string key)
         {
             // key=value 行格式
             foreach (string raw in text.Replace("\r", "").Split('\n'))
@@ -111,7 +111,7 @@ namespace PlayLink
             catch (Exception ex) { err = ex.Message; return null; }
         }
 
-        static string Sha256File(string path)
+        internal static string Sha256File(string path)
         {
             using (SHA256 sha = SHA256.Create())
             using (FileStream fs = File.OpenRead(path))
@@ -128,7 +128,7 @@ namespace PlayLink
             localPath = null; err = null;
             try
             {
-                string dst = Path.Combine(Path.GetTempPath(), "PlayLink_update_" + info.Version + ".exe");
+                string dst = Path.Combine(PlayPaths.Temp, "PlayLink_update_" + info.Version + ".exe");
                 if (File.Exists(dst)) File.Delete(dst);
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)12288 | (SecurityProtocolType)3072 | (SecurityProtocolType)768;
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(info.Url);
@@ -173,7 +173,7 @@ namespace PlayLink
             try
             {
                 string curExe = Process.GetCurrentProcess().MainModule.FileName;
-                string bat = Path.Combine(Path.GetTempPath(), "playlink_apply_update.bat");
+                string bat = Path.Combine(PlayPaths.Temp, "playlink_apply_update.bat");
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine("@echo off");
                 sb.AppendLine("chcp 65001 >nul");
