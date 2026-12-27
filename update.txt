@@ -1,4 +1,4 @@
-version=2.1.0
-url=https://github.com/qwert123456qwe/PlayLink/releases/download/v2.1.0/PlayLink.exe
-sha256=A70E46CF7E5368A8BE6969D8920D8C4BB3E54D73B8C799E18576712E199162A7
-notes=1. 新增多人房间大厅 / 房间列表，局域网与公共大厅房间一键加入\n2. 房主多人转发优化：每位朋友独立异步队列，慢连接不拖慢其他人\n3. 新增私有 Relay 节点、NAT 类型检测、智能选路、断线会话自动恢复与诊断面板
+version=2.2.1
+url=https://github.com/qwert123456qwe/PlayLink/releases/download/v2.2.1/PlayLink.exe
+sha256=EED9D2A7E17866EF369BC17FA26199E96F3F3F7722F609A7CE04BA5E57965299
+notes=1. 修复 OpenP2P 登录后端口映射未生效就提示已连接导致无法联机\n2. OpenP2P 自动使用空闲 UDP 端口和会话唯一节点名，避免端口/节点冲突\n3. OpenP2P 不可用或房主节点退出时自动回退直连/中继，保留 OpenP2P 日志
