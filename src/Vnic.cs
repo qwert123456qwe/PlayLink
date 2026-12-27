@@ -404,7 +404,7 @@ namespace PlayLink
 
         VnicHost(TunAdapter t, string adapterName, string ip) { tun = t; AdapterName = adapterName; Ip = ip; }
 
-        static bool TryIp4(string s, out uint v)
+        internal static bool TryIp4(string s, out uint v)
         {
             v = 0;
             IPAddress a;
@@ -467,9 +467,9 @@ namespace PlayLink
             if (old != null) { old.Removed = true; try { old.TxQueue.CompleteAdding(); } catch { } }
         }
 
-        static uint Ip4(byte[] p, int o) { return ((uint)p[o] << 24) | ((uint)p[o + 1] << 16) | ((uint)p[o + 2] << 8) | p[o + 3]; }
+        internal static uint Ip4(byte[] p, int o) { return ((uint)p[o] << 24) | ((uint)p[o + 1] << 16) | ((uint)p[o + 2] << 8) | p[o + 3]; }
 
-        static bool IsFlood(byte[] p, int o)
+        internal static bool IsFlood(byte[] p, int o)
         {
             if (p.Length - o < 20 || ((p[o] >> 4) != 4)) return false;
             uint d = Ip4(p, o + 16);
@@ -631,6 +631,15 @@ namespace PlayLink
     {
         TunAdapter tun;
         StreamManager sm;
+        class MeshRoute
+        {
+            public string Vip = "";
+            public uint Ip;
+            public StreamManager Sm;
+            public string Transport = "";
+        }
+        readonly Dictionary<uint, MeshRoute> meshRoutes = new Dictionary<uint, MeshRoute>();
+        readonly object meshLock = new object();
         volatile bool closed;
         bool disposing;
         public string Vip = "";
@@ -655,9 +664,57 @@ namespace PlayLink
         {
             if (closed || pkt == null || pkt.Length < 20 || pkt.Length > 1600) return;
             if ((pkt[0] >> 4) != 4) return;
+            // 广播/组播统一走房主转发（由房主复制给所有朋友），避免朋友间 Mesh 重复投递
+            if (!VnicHost.IsFlood(pkt, 0))
+            {
+                uint d = VnicHost.Ip4(pkt, 16);
+                MeshRoute mr = null;
+                lock (meshLock) meshRoutes.TryGetValue(d, out mr);
+                if (mr != null)
+                {
+                    try { mr.Sm.SendIpPacket(pkt); return; } catch { }
+                }
+            }
             StreamManager s = sm;
             if (s == null) return;
             try { s.SendIpPacket(pkt); } catch { }
+        }
+
+        void WriteIncomingIp(byte[] f)
+        {
+            if (closed || f == null || f.Length < 21 || f[0] != Frame.IPPKT) return;
+            TunAdapter t = tun;
+            if (t != null) t.WritePacket(f, 1, f.Length - 1);
+        }
+
+        /// <summary>朋友间 Mesh 隧道就绪：发往该虚拟 IP 的单播优先走直连隧道，广播仍走房主。</summary>
+        public bool AddMeshRoute(string vip, StreamManager streamMgr, string transport)
+        {
+            if (closed || tun == null || streamMgr == null || string.IsNullOrEmpty(vip)) return false;
+            uint ip;
+            if (!VnicHost.TryIp4(vip, out ip)) return false;
+            MeshRoute r = new MeshRoute(); r.Vip = vip; r.Ip = ip; r.Sm = streamMgr; r.Transport = transport ?? "";
+            streamMgr.ExtraFrameHandler = delegate (byte[] f) { WriteIncomingIp(f); };
+            lock (meshLock) { meshRoutes[ip] = r; }
+            return true;
+        }
+
+        public void RemoveMeshRoute(string vip)
+        {
+            uint ip;
+            if (!VnicHost.TryIp4(vip, out ip)) return;
+            MeshRoute old = null;
+            lock (meshLock) { if (meshRoutes.TryGetValue(ip, out old)) meshRoutes.Remove(ip); }
+            if (old != null) { try { old.Sm.ExtraFrameHandler = null; } catch { } }
+        }
+
+        public void ClearMeshRoutes()
+        {
+            lock (meshLock)
+            {
+                foreach (MeshRoute r in meshRoutes.Values) { try { r.Sm.ExtraFrameHandler = null; } catch { } }
+                meshRoutes.Clear();
+            }
         }
 
         /// <summary>隧道建好后绑定：收到的 IP 包写进本机虚拟网卡，本机发往虚拟局域网的包发到隧道。</summary>
@@ -678,6 +735,7 @@ namespace PlayLink
             if (disposing) return;
             disposing = true; closed = true;
             sm = null;
+            ClearMeshRoutes();
             try { if (tun != null) tun.Dispose(); } catch { }
         }
     }

@@ -182,6 +182,8 @@ namespace PlayLink
             eng.EosPuid = EosRuntime.Instance.IsReady ? EosRuntime.Instance.Puid : "";
             if (Flag(args, "--vnic")) eng.UseVnic = true;
             string vn = Opt(args, "--vnic-name"); if (!string.IsNullOrEmpty(vn)) eng.VnicAdapterName = vn;
+            eng.OpenP2PEnabled = Flag(args, "--openp2p");
+            string o2pn = Opt(args, "--openp2p-node"); if (!string.IsNullOrEmpty(o2pn)) eng.OpenP2PNode = o2pn;
             string pw = Opt(args, "--password"); if (!string.IsNullOrEmpty(pw)) eng.Password = pw;
             string wl = Opt(args, "--whitelist");
             if (!string.IsNullOrEmpty(wl))
@@ -226,6 +228,7 @@ namespace PlayLink
             eng.EosPuid = EosRuntime.Instance.IsReady ? EosRuntime.Instance.Puid : "";
             if (Flag(args, "--vnic")) eng.UseVnic = true;
             string vn = Opt(args, "--vnic-name"); if (!string.IsNullOrEmpty(vn)) eng.VnicAdapterName = vn;
+            eng.OpenP2PEnabled = Flag(args, "--openp2p");
             string pw = Opt(args, "--password"); if (!string.IsNullOrEmpty(pw)) eng.Password = pw;
             string lastState = "";
             eng.OnChanged += delegate

@@ -7,9 +7,9 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("PlayLink 联机工具")]
 [assembly: AssemblyProduct("PlayLink")]
 [assembly: AssemblyDescription("异地局域网联机工具（P2P 直连 / 服务器中继 / Epic 网络 / OpenP2P 加速）")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
-[assembly: AssemblyInformationalVersion("2.1.0")]
+[assembly: AssemblyVersion("2.2.1.0")]
+[assembly: AssemblyFileVersion("2.2.1.0")]
+[assembly: AssemblyInformationalVersion("2.2.1")]
 
 namespace PlayLink
 {

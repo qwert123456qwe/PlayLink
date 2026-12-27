@@ -54,6 +54,7 @@ namespace PlayLink
         /// <summary>隧道（StreamManager）就绪：虚拟网卡模式在这里挂接 IP 包转发。</summary>
         public event Action<PeerLink, StreamManager> StreamsReady;
         public bool UseVnic;
+        public bool VnicOnly;   // 朋友间 Mesh 专用：只承载虚拟网卡 IP 包，不做端口转发/握手
         public string VnicVip = "";
 
         void RaiseStreamsReady(StreamManager sm) { Action<PeerLink, StreamManager> h = StreamsReady; if (h != null) h(this, sm); }
@@ -337,6 +338,18 @@ namespace PlayLink
             string tr;
             lock (stateLock) { fch = ch; tr = Transport; }
 
+            if (VnicOnly)
+            {
+                // 朋友间 Mesh 通道：只建立 IP 包帧通道，不监听游戏端口、不交换 PORTS
+                StreamManager msm = new StreamManager(fch, isHostSide, "", "", new List<PortMap>(), log);
+                streamChannel = fch;
+                streams = msm;
+                RaiseStatus(tr);
+                RaiseStreamsReady(streams);
+                RaiseConnected(new List<PortMap>(), tr);
+                return;
+            }
+
             if (isHostSide)
             {
                 // 先建好 StreamManager 再发 PORTS：Epic 通道握手期间朋友可能已经开新连接，
@@ -558,7 +571,7 @@ namespace PlayLink
             else if (EasyTierEnabled && UseVnic) Log("[EasyTier] 已勾选内置虚拟网卡，EasyTier 本次跳过（两者二选一）");
             if (OpenP2PEnabled && !UseVnic && !easyTierActive)
             {
-                string node = !string.IsNullOrEmpty(OpenP2PNode) ? OpenP2PNode : OpenP2PManager.DefaultNodeName;
+                string node = OpenP2PManager.BuildUniqueNodeName(OpenP2PNode);
                 string oerr;
                 OpenP2PManager m = OpenP2PManager.StartHost(Code, node, log, OnOpenP2PHostExited, out oerr);
                 if (m != null)
@@ -569,7 +582,7 @@ namespace PlayLink
                     Thread o2pReadyThread = new Thread(delegate ()
                     {
                         string werr;
-                        if (!mm.WaitReady(45000, out werr))
+                        if (!mm.WaitReady(60000, out werr))
                         {
                             if (!running || openP2P != mm) return;
                             Log("[OpenP2P] 房主节点登录失败: " + werr + "（继续使用原有直连/中继通道）");
@@ -616,14 +629,20 @@ namespace PlayLink
         {
             if (!running) return;
             openP2PActive = false;
+            List<string> notify = new List<string>();
             lock (slots)
             {
                 List<string> rm = new List<string>();
                 foreach (KeyValuePair<string, GuestSlot> kv in slots)
-                    if (kv.Value.Link == null) rm.Add(kv.Key);
+                    if (kv.Value.Link == null) { rm.Add(kv.Key); notify.Add(kv.Key); }
                 for (int i = 0; i < rm.Count; i++) { slots.Remove(rm[i]); FreeVipLocked(rm[i]); }
             }
-            Log("[OpenP2P] 房主节点进程已退出，等待连接的朋友已清理");
+            // 通知仍依赖 OpenP2P 加速的朋友：房主节点已离线，请自动回退到普通直连/中继
+            for (int i = 0; i < notify.Count; i++)
+            {
+                try { bus.PublishText(SigTopic, "t=o2pdown&h=" + Nonce + "&g=" + notify[i]); } catch { }
+            }
+            Log("[OpenP2P] 房主节点进程已退出，等待连接的朋友已清理，正在通知已连接的朋友自动改用直连/中继通道");
             if (OnChanged != null) OnChanged();
         }
 
@@ -781,6 +800,7 @@ namespace PlayLink
                 }
                 GuestSlot slot = null;
                 bool isNew = false;
+                bool convertToLink = false;
                 lock (slots)
                 {
                     if (!slots.TryGetValue(gid, out slot))
@@ -790,22 +810,32 @@ namespace PlayLink
                         slot.EtVip = AllocEtVipLocked(gid);
                         slots[gid] = slot; isNew = true;
                     }
+                    else if (!wantO2P && slot.Link == null)
+                    {
+                        // 朋友之前登记走 OpenP2P，现在自动回退/改用普通通道：复用该槽位并建立普通隧道
+                        slot.Transport = ""; slot.Connected = false;
+                        convertToLink = true;
+                    }
                     slot.OpenP2PRequested = wantO2P;
                 }
                 PublishAccept(gid, slot.Vip);
-                if (isNew)
+                if (isNew || convertToLink)
                 {
-                    if (easyTierActive && slot.EtVip.Length > 0 && !wantEt)
-                        Log("有朋友加入房间，但对方未启用 EasyTier；已为对方预留虚拟 IP " + slot.EtVip + "，请对方在高级设置启用 EasyTier 并勾选加入后重新加入");
-                    else if (easyTierActive && slot.EtVip.Length > 0)
-                        Log("有朋友加入房间，EasyTier 虚拟 IP " + slot.EtVip + " 已分配，正在组网…");
-                    if (openP2PActive && slot.OpenP2PRequested)
+                    if (isNew)
+                    {
+                        if (easyTierActive && slot.EtVip.Length > 0 && !wantEt)
+                            Log("有朋友加入房间，但对方未启用 EasyTier；已为对方预留虚拟 IP " + slot.EtVip + "，请对方在高级设置启用 EasyTier 并勾选加入后重新加入");
+                        else if (easyTierActive && slot.EtVip.Length > 0)
+                            Log("有朋友加入房间，EasyTier 虚拟 IP " + slot.EtVip + " 已分配，正在组网…");
+                    }
+                    if (!convertToLink && openP2PActive && slot.OpenP2PRequested)
                     {
                         Log("有朋友加入房间，等待 OpenP2P 加速打通端口映射...");
                         if (OnChanged != null) OnChanged();
                         return;
                     }
-                    Log("有朋友加入房间，正在建立隧道...");
+                    if (convertToLink) Log("朋友自动改用普通直连/中继通道，正在建立隧道...");
+                    else Log("有朋友加入房间，正在建立隧道...");
                     if (OnChanged != null) OnChanged();
                     byte[] ecdhSecret = null;
                     if (ecdhKey != null && guestK.Length > 0) ecdhSecret = EcdhHelper.Derive(ecdhKey, guestK);
@@ -911,7 +941,15 @@ namespace PlayLink
             {
                 string gid = Util.ParseKV(s, "g");
                 GuestSlot slot = null;
-                lock (slots) { if (gid != null && slots.TryGetValue(gid, out slot)) { slots.Remove(gid); FreeVipLocked(gid); } }
+                lock (slots)
+                {
+                    if (gid != null && slots.TryGetValue(gid, out slot))
+                    {
+                        // 若朋友已经自动回退并建立了普通隧道，迟到的 o2pfail 不能把它清掉
+                        if (slot.Link != null) slot = null;
+                        else { slots.Remove(gid); FreeVipLocked(gid); }
+                    }
+                }
                 if (slot != null) { Log("朋友的 OpenP2P 加速启动失败，已清理该连接"); if (OnChanged != null) OnChanged(); }
             }
             else if (t == "direct")
@@ -1137,7 +1175,10 @@ namespace PlayLink
         public string Vip = "";
         public string VnicError = "";
         PeerLink link;
+        string HostNonce = "";
+        MeshManager mesh;
         volatile OpenP2PManager openP2P;
+        volatile bool o2pFallback; // OpenP2P 不可用后本会话自动改用普通直连/中继，避免死等 OpenP2P
         public bool EasyTierEnabled;
         EasyTierManager easyTier;
         public string EtVip = "";
@@ -1153,6 +1194,16 @@ namespace PlayLink
         public long BytesUp { get { PeerLink l = link; return l == null ? 0 : l.BytesUp; } }
         public long BytesDown { get { PeerLink l = link; return l == null ? 0 : l.BytesDown; } }
 
+        /// <summary>v2.2 Mesh：当前同房间朋友与连接方式（用于成员列表展示）。</summary>
+        public string MeshSummary()
+        {
+            MeshManager mm = mesh;
+            if (mm == null) return "";
+            List<string> ps = mm.SnapshotPeers();
+            if (ps.Count == 0) return "";
+            return "同房间朋友：" + string.Join("  ", ps.ToArray());
+        }
+
         public GuestEngine(MqttBus bus, UdpHub hub, string bindAddr, bool relayOnly, Action<string> log)
         {
             this.bus = bus; this.hub = hub; this.bindAddr = bindAddr; this.RelayOnly = relayOnly; this.log = log;
@@ -1165,6 +1216,7 @@ namespace PlayLink
         {
             sessionWanted = true;
             reconnectAttempts = 0;
+            o2pFallback = false;
             return StartJoin(code);
         }
 
@@ -1210,7 +1262,7 @@ namespace PlayLink
                 if (guestEcdhPub.Length > 0) epart += "&k=" + guestEcdhPub;
                 if (!string.IsNullOrEmpty(Password)) epart += "&w=" + Uri.EscapeDataString(Password);
                 epart += "&id=" + Uri.EscapeDataString(Settings.PeerId);
-                if (OpenP2PEnabled && !UseVnic) epart += "&o2=1";
+                if (OpenP2PEnabled && !UseVnic && !o2pFallback) epart += "&o2=1";
                 if (EasyTierEnabled && !UseVnic) epart += "&et=1";
                 bus.PublishText(SigTopic, "t=join&g=" + Gid + "&c=" + cands + "&n=" + Nonce + epart);
                 Thread.Sleep(500);
@@ -1267,32 +1319,63 @@ namespace PlayLink
             string err;
             OpenP2PManager mgr = OpenP2PManager.StartGuest(Code, node, hostNode, ps, log, OnGuestOpenP2PExited, out err);
             if (mgr == null) { OpenP2PFailed(hostSid, err ?? "启动失败"); return; }
-            if (!running) { try { mgr.Dispose(); } catch { } return; }
+            if (!running || o2pFallback) { try { mgr.Dispose(); } catch { } return; }
             openP2P = mgr;
             State = 2; StateText = "OpenP2P 节点登录中（约 10~20 秒）…"; Changed();
             Log("[OpenP2P] 加速核心已启动（线路: " + OpenP2PManager.ModeDisplayName(OpenP2PManager.CurrentMode) + "，本机节点 " + node + " → 房主节点 " + hostNode + "），正在登录 OpenP2P 节点（约 10~20 秒）...");
             string werr;
-            if (!mgr.WaitReady(45000, out werr))
+            if (!mgr.WaitReady(60000, out werr))
             {
-                if (openP2P == mgr) { openP2P = null; try { mgr.Dispose(); } catch { } }
-                if (running) OpenP2PFailed(hostSid, werr);
+                bool wasCurrent = (openP2P == mgr);
+                if (wasCurrent) { openP2P = null; try { mgr.Dispose(); } catch { } }
+                if (wasCurrent && running && !o2pFallback) OpenP2PFailed(hostSid, werr);
                 return;
             }
-            if (!running || openP2P != mgr) { try { mgr.Dispose(); } catch { } return; }
-            Thread.Sleep(600); // 等 OpenP2P 按配置启动端口映射
+            if (!running || openP2P != mgr || o2pFallback) { try { mgr.Dispose(); } catch { } return; }
+            // 登录成功不等于端口映射已生效：OpenP2P 实测在登录后约 1~5 秒才启动本地端口监听，必须等到所有端口都 LISTEN 才能让游戏连接
+            State = 2; StateText = "OpenP2P 节点已登录，正在等待端口映射生效（约 3~8 秒）…"; Changed();
+            Log("[OpenP2P] 节点已登录，正在等待端口映射生效（" + Util.FormatPorts(ps) + "，约 3~8 秒）...");
+            if (!OpenP2PManager.IsFastP2P)
+            {
+                string portErr;
+                if (!mgr.WaitPortsReady(ps, 25000, out portErr))
+                {
+                    bool wasCurrent = (openP2P == mgr);
+                    if (wasCurrent) { openP2P = null; try { mgr.Dispose(); } catch { } }
+                    if (wasCurrent && running && !o2pFallback) OpenP2PFailed(hostSid, portErr);
+                    return;
+                }
+            }
+            else Thread.Sleep(2500);
+            if (!running || openP2P != mgr || o2pFallback) { try { mgr.Dispose(); } catch { } return; }
             Ports = ps; Transport = "open2p2"; State = 3;
             StateText = "已连接（OpenP2P 加速）";
             Changed();
-            Log("[OpenP2P] 加速通道已就绪（线路: " + OpenP2PManager.ModeDisplayName(OpenP2PManager.CurrentMode) + "，本机节点 " + node + " → 房主节点 " + hostNode + "），游戏内连接 127.0.0.1 对应端口即可");
+            Log("[OpenP2P] 加速通道已就绪（线路: " + OpenP2PManager.ModeDisplayName(OpenP2PManager.CurrentMode) + "，本机节点 " + node + " → 房主节点 " + hostNode + "），端口映射已监听：" + Util.FormatPorts(ps) + "，游戏内连接 127.0.0.1 对应端口即可");
             try { bus.PublishText(SigTopic, "t=o2p&g=" + Gid + "&h=" + hostSid); } catch { }
         }
 
         void OpenP2PFailed(string hostSid, string why)
         {
+            bool alreadyFallback = o2pFallback;
             try { bus.PublishText(SigTopic, "t=o2pfail&g=" + Gid + "&h=" + hostSid); } catch { }
-            StopInternal(false);
-            State = 4; StateText = "OpenP2P 启动失败: " + why; Changed();
-            Log("OpenP2P 启动失败: " + why + "（可在「高级」页检查 Token/节点名，或关闭 OpenP2P 后重试）");
+            OpenP2PManager om = openP2P; openP2P = null;
+            if (om != null) { try { om.Dispose(); } catch { } }
+            if (!running || alreadyFallback) return;
+            o2pFallback = true;
+            accepted = false;
+            State = 2; StateText = "OpenP2P 暂不可用，正在自动改用普通直连/中继…"; Changed();
+            Log("OpenP2P 加速不可用: " + why + "；正在自动回退到普通直连/中继通道，无需手动关闭 OpenP2P（OpenP2P 日志已保留在数据目录 logs 下）");
+            Thread th = new Thread(delegate ()
+            {
+                Thread.Sleep(800);
+                if (!running || accepted || !o2pFallback) return;
+                joinDeadline = Util.Now() + 20000;
+                joinThread = new Thread(JoinLoop);
+                joinThread.IsBackground = true;
+                joinThread.Start();
+            });
+            th.IsBackground = true; th.Start();
         }
 
         void OnGuestOpenP2PExited()
@@ -1300,6 +1383,7 @@ namespace PlayLink
             if (!running || State != 3) return;
             OpenP2PManager om = openP2P; openP2P = null;
             if (om != null) { try { om.Dispose(); } catch { } }
+            o2pFallback = true; // OpenP2P 退出后重连直接走普通直连/中继，避免再次卡在 OpenP2P
             HandleLinkLost("OpenP2P 通道已断开", true);
         }
 
@@ -1395,6 +1479,17 @@ namespace PlayLink
             {
                 VnicGuest vg = vnic;
                 if (vg != null) vg.Attach(sm);
+                if (vg != null && !RelayOnly && !string.IsNullOrEmpty(HostNonce) && !string.IsNullOrEmpty(Vip) && mesh == null)
+                {
+                    try
+                    {
+                        MeshManager mm = new MeshManager(bus, hub, Code, HostNonce, Vip, Gid, EosPuid, bindAddr, vg, log);
+                        mm.OnPeersChanged = Changed;
+                        mesh = mm;
+                        mm.Start();
+                    }
+                    catch (Exception ex) { Log("[Mesh] 启动失败: " + ex.Message); }
+                }
                 // 连接建立后通道超时（直连/Epic/中继任一方式）：明确通知断开并清理，不再让界面停在“已连接”
                 sm.OnFatal += delegate
                 {
@@ -1442,6 +1537,7 @@ namespace PlayLink
                 string etv = Util.ParseKV(s, "etv") ?? "";
                 string eti = Util.ParseKV(s, "eti") ?? "";
                 if (string.IsNullOrEmpty(hn)) return;
+                HostNonce = hn;
                 byte[] ecdhSecret = null;
                 if (guestEcdhKey != null && hostK.Length > 0) ecdhSecret = EcdhHelper.Derive(guestEcdhKey, hostK);
                 accepted = true;
@@ -1457,7 +1553,7 @@ namespace PlayLink
                 }
                 if (EasyTierEnabled && !UseVnic && etv.Length == 0)
                     Log("[EasyTier] 已启用但房主未开启 EasyTier 虚拟局域网，本次沿用原有直连/中继通道");
-                if (OpenP2PEnabled && !UseVnic && hostO2P.Length > 0 && portSpec.Length > 0)
+                if (OpenP2PEnabled && !UseVnic && !o2pFallback && hostO2P.Length > 0 && portSpec.Length > 0)
                 {
                     if (hostMode.Length > 0 && !string.Equals(hostMode, Settings.OpenP2PMode, StringComparison.OrdinalIgnoreCase))
                     {
@@ -1517,6 +1613,18 @@ namespace PlayLink
                     if (wasRunning) Log("房主已关闭房间，连接断开");
                 }
             }
+            else if (t == "o2pdown")
+            {
+                string g = Util.ParseKV(s, "g");
+                string h = Util.ParseKV(s, "h");
+                if (g != Gid || h != HostNonce) return;
+                if (running && (Transport == "open2p2" || openP2P != null))
+                {
+                    Log("[OpenP2P] 房主节点已离线，正在自动改用普通直连/中继通道...");
+                    o2pFallback = true;
+                    HandleLinkLost("房主 OpenP2P 节点已离线", true);
+                }
+            }
             else if (t == "direct")
             {
                 if (link == null) return;
@@ -1535,6 +1643,9 @@ namespace PlayLink
                 try { bus.PublishText(SigTopic, "t=leave&g=" + Gid); } catch { }
             }
             running = false;
+            MeshManager mm = mesh; mesh = null;
+            if (mm != null) { try { mm.Dispose(); } catch { } }
+            HostNonce = "";
             try { if (link != null) link.Close(); } catch { }
             link = null;
             OpenP2PManager om = openP2P; openP2P = null;

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -127,14 +129,109 @@ namespace PlayLink
             else { host = PrimaryHost; port = 27183; token = PrimaryToken; }
         }
 
+        static readonly string sessionSuffix = Util.RandHex(2);
+
+        /// <summary>
+        /// 生成本次进程唯一的 OpenP2P 节点名：同一账号下节点名不能重复，
+        /// 若两台电脑共用同一份数据目录或都填了同一个自定义节点名，会被服务端互踢/映射到错误节点。
+        /// </summary>
+        public static string BuildUniqueNodeName(string custom)
+        {
+            string c = (custom ?? "").Trim();
+            string baseName = (c.Length >= 8 && c.Length <= 31) ? c : ("PlayLink-" + Settings.PeerId);
+            if (baseName.Length > 26) baseName = baseName.Substring(0, 26);
+            return baseName + "-" + sessionSuffix;
+        }
+
         public static string DefaultNodeName
         {
-            get
+            get { return BuildUniqueNodeName(Settings.OpenP2PNode); }
+        }
+
+        /// <summary>等待朋友侧的端口映射真正开始监听（OpenP2P 登录后约 1~5 秒才启动应用监听）。</summary>
+        public bool WaitPortsReady(List<PortMap> ports, int timeoutMs, out string error)
+        {
+            error = null;
+            if (ports == null || ports.Count == 0) return true;
+            int until = Util.Now() + timeoutMs;
+            string logFile = Path.Combine(workDir, "log", "openp2p.log");
+            while (Util.Now() < until)
             {
-                string custom = Settings.OpenP2PNode;
-                if (custom.Length >= 8 && custom.Length <= 31) return custom;
-                return "PlayLink-" + Settings.PeerId;
+                if (disposed) { error = "OpenP2P 已停止"; return false; }
+                Process p = proc;
+                if (p != null && p.HasExited) { error = "OpenP2P 进程已退出（端口映射未生效）"; return false; }
+                string txt = "";
+                try
+                {
+                    if (File.Exists(logFile))
+                    {
+                        using (FileStream fs = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (StreamReader sr = new StreamReader(fs, Encoding.UTF8))
+                            txt = sr.ReadToEnd();
+                    }
+                }
+                catch { }
+                if (txt.Length > 0)
+                {
+                    int found = 0;
+                    for (int i = 0; i < ports.Count; i++)
+                    {
+                        PortMap pm = ports[i];
+                        string proto = pm.Udp ? "udp" : "tcp";
+                        string needle = "LISTEN ON PORT " + proto + ":" + pm.Port + " START";
+                        if (txt.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) found++;
+                    }
+                    if (found >= ports.Count)
+                    {
+                        Thread.Sleep(450); // 监听已建立，留一点时间让首个数据包通道完成握手
+                        error = null;
+                        return true;
+                    }
+                }
+                Thread.Sleep(150);
             }
+            error = "等待 OpenP2P 端口映射生效超时（" + Util.FormatPorts(ports) + "；请检查双方线路/Token 是否一致、防火墙或安全软件是否拦截 OpenP2P）";
+            return false;
+        }
+
+        static int PickFreeUdpPort(int avoid)
+        {
+            for (int i = 0; i < 24; i++)
+            {
+                try
+                {
+                    using (Socket sk = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+                    {
+                        sk.Bind(new IPEndPoint(IPAddress.Any, 0));
+                        int port = ((IPEndPoint)sk.LocalEndPoint).Port;
+                        if (port != avoid && port != 27182 && port != 27183 && port >= 10000 && port <= 60000)
+                            return port;
+                    }
+                }
+                catch { }
+            }
+            return avoid == 0 ? 27192 : 27193;
+        }
+
+        /// <summary>为该 OpenP2P 实例挑选空闲的本地 UDP 端口，避免与本机已安装的 OpenP2P 服务或其他实例抢占 27182/27183。</summary>
+        static void PickFreeUdpPorts(out int udp1, out int udp2)
+        {
+            udp1 = PickFreeUdpPort(0);
+            udp2 = PickFreeUdpPort(udp1);
+        }
+
+        /// <summary>把本次 OpenP2P 日志复制到 logs 目录，会话结束清理临时目录后仍可排查。</summary>
+        void SaveLogSnapshot()
+        {
+            try
+            {
+                string src = Path.Combine(workDir, "log", "openp2p.log");
+                if (!File.Exists(src)) return;
+                string dir = PlayPaths.Logs;
+                string name = "openp2p_" + Path.GetFileName(workDir) + ".log";
+                File.Copy(src, Path.Combine(dir, name), true);
+            }
+            catch { }
         }
 
         static string FindOrExtractExe(bool fastP2P, out string error)
@@ -207,7 +304,7 @@ namespace PlayLink
             return sb.Length > 0 ? sb.ToString() : "room";
         }
 
-        static string BuildOpenP2PConfig(string node, string token, string host, int port, string hostNode, List<PortMap> ports)
+        static string BuildOpenP2PConfig(string node, string token, string host, int port, string hostNode, List<PortMap> ports, int udp1, int udp2)
         {
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("{");
@@ -217,8 +314,8 @@ namespace PlayLink
             sb.AppendLine("    \"ShareBandwidth\": 0,");
             sb.AppendLine("    \"ServerHost\": " + JsonStr(host) + ",");
             sb.AppendLine("    \"ServerPort\": " + port + ",");
-            sb.AppendLine("    \"UDPPort1\": 27182,");
-            sb.AppendLine("    \"UDPPort2\": 27183");
+            sb.AppendLine("    \"UDPPort1\": " + udp1 + ",");
+            sb.AppendLine("    \"UDPPort2\": " + udp2);
             sb.AppendLine("  },");
             sb.AppendLine("  \"apps\": [");
             if (ports != null)
@@ -313,8 +410,14 @@ namespace PlayLink
                 string exe = Path.Combine(dir, exeName);
                 File.Copy(srcExe, exe, true);
                 string cfgPath = Path.Combine(dir, "config.json");
-                string cfg = fast ? BuildFastP2PConfig(node, tk.ToString(), host, port, hostNode, ports)
-                                  : BuildOpenP2PConfig(node, tk.ToString(), host, port, hostNode, ports);
+                string cfg;
+                if (fast) cfg = BuildFastP2PConfig(node, tk.ToString(), host, port, hostNode, ports);
+                else
+                {
+                    int udp1, udp2;
+                    PickFreeUdpPorts(out udp1, out udp2);
+                    cfg = BuildOpenP2PConfig(node, tk.ToString(), host, port, hostNode, ports, udp1, udp2);
+                }
                 File.WriteAllText(cfgPath, cfg, new UTF8Encoding(false));
 
                 ProcessStartInfo psi = new ProcessStartInfo();
@@ -412,6 +515,7 @@ namespace PlayLink
                 catch { }
                 try { p.Dispose(); } catch { }
             }
+            SaveLogSnapshot();
             try { if (Directory.Exists(workDir)) Directory.Delete(workDir, true); } catch { }
         }
     }

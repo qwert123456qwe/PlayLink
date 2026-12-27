@@ -2957,6 +2957,8 @@ namespace PlayLink
                 {
                     sb.Append("\r\n\r\n虚拟网卡已就绪：你的虚拟 IP " + guest.Vip + "，房主虚拟 IP " + VnicHost.HostIp + "\r\n");
                     sb.Append("在游戏里选「局域网」即可看到房主的房间（广播自动发现）；\r\n也可以直接连接 " + VnicHost.HostIp + "（端口用游戏默认端口）。");
+                    string msum = guest.MeshSummary();
+                    if (msum.Length > 0) sb.Append("\r\n" + msum);
                 }
                 else if (chkVnicJoin.Checked && guest.VnicError.Length > 0)
                 {
