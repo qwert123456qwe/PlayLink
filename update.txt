@@ -1,4 +1,4 @@
-version=2.2.1
-url=https://github.com/qwert123456qwe/PlayLink/releases/download/v2.2.1/PlayLink.exe
-sha256=EED9D2A7E17866EF369BC17FA26199E96F3F3F7722F609A7CE04BA5E57965299
-notes=1. 修复 OpenP2P 登录后端口映射未生效就提示已连接导致无法联机\n2. OpenP2P 自动使用空闲 UDP 端口和会话唯一节点名，避免端口/节点冲突\n3. OpenP2P 不可用或房主节点退出时自动回退直连/中继，保留 OpenP2P 日志
+version=2.3.2
+url=https://github.com/qwert123456qwe/PlayLink/releases/download/v2.3.2/PlayLink.exe
+sha256=644E9963B25BA3867E13F6ADC7CFAD4C49FBEC233AD12A23AB824A8A95C7BDB4
+notes=1. 并发建连：双方都登录 Epic 时 Epic 通道并行预热+同时 UDP 打洞，打洞成功一律走 UDP 直连\n2. Epic 先连通时给打洞 1.5 秒收尾窗口，之后由 Epic 接管（复用预热通道，省一次重连）\n3. 顶栏延迟胶囊支持悬停查看平均/最小/最大延迟、抖动与丢包\n4. 延迟连续 10 秒超 250ms 给出一条可执行建议\n5. FastP2P 同版本可选“不再提示”，启动日志新增界面构建明细\n6. 修复隧道早期缓存帧未清理，内置 FastP2P 版本常量纠正为 2.0.233
